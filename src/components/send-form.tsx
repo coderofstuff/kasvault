@@ -12,20 +12,25 @@ import {
     NumberInput,
     UnstyledButton,
     // Tooltip,
+    Loader,
 } from '@mantine/core';
 import { useTimeout, useDisclosure, useViewportSize } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
     createTransaction,
     sendAmount,
     selectUtxos,
     // fetchFeeRate,
     SendAmountResult,
+    fetchAddressBalance,
+    getAddress,
 } from '../lib/ledger';
 import AddressText from '../components/address-text';
 import { useForm } from '@mantine/form';
+import KaspaBIP32 from '../lib/bip32';
+import SettingsStore from '../lib/settings-store';
 import { kasToSompi, sompiToKas, NETWORK_UTXO_LIMIT } from '../lib/kaspa-util';
 import { IMempoolEntry } from '../lib/kaspa-rpc';
 // import { IconAlertCircle } from '@tabler/icons-react';
@@ -33,6 +38,8 @@ import { IMempoolEntry } from '../lib/kaspa-rpc';
 interface SendFormProps {
     // TODO: set correct typing
     addressContext?: any;
+    bip32?: KaspaBIP32;
+    userSettings?: SettingsStore;
     mempoolEntryToReplace?: IMempoolEntry;
     onSuccess?: (result: SendAmountResult) => void;
 }
@@ -44,6 +51,11 @@ export default function SendForm(props: SendFormProps) {
     const [selectedUtxos, setSelectedUtxos] = useState([]);
 
     const [canSendAmount, setCanSendAmount] = useState(false);
+    const [changeAddress, setChangeAddress] = useState<string>();
+    const [changeAddressLoading, setChangeAddressLoading] = useState(false);
+
+    const [changeAddressIndex, setChangeAddressIndex] = useState(0);
+    const cachedChangeAddressRef = useRef<string>();
     // const [currFeeRate, setCurrFeeRate] = useState<IFeeEstimate | null>(null);
 
     const [isSuccessModalOpen, { open: openSuccessModal, close: closeSuccessModal }] =
@@ -59,6 +71,7 @@ export default function SendForm(props: SendFormProps) {
             includeFeeInAmount: false,
             manualFee: false,
             fee: 0,
+            useChangeAddress: false,
             sentAmount: '',
             sentTo: '',
             sentTxId: '',
@@ -93,6 +106,9 @@ export default function SendForm(props: SendFormProps) {
             ? (Number(form.values.amount) - Number(form.values.fee)).toFixed(8)
             : form.values.amount;
 
+        const usedChangeAddress = form.values.useChangeAddress;
+        const lastIndex = changeAddressIndex;
+
         form.setValues({
             sentTo: form.values.sendTo,
             sentTxId: result.transactionId,
@@ -106,12 +122,54 @@ export default function SendForm(props: SendFormProps) {
 
         resetState();
 
+        if (usedChangeAddress && lastIndex >= 0) {
+            cachedChangeAddressRef.current = undefined;
+            props.userSettings?.setSetting('lastChangeIndex', lastIndex);
+        }
+
         props.onSuccess?.(result);
     };
 
     useEffect(() => {
         resetState();
+        setChangeAddress(undefined);
     }, [props.addressContext]);
+
+    useEffect(() => {
+        if (!form.values.useChangeAddress) {
+            setChangeAddress(undefined);
+            return;
+        }
+
+        (async () => {
+            if (!props.bip32) return;
+            setChangeAddressLoading(true);
+
+            // If we have a previously found cached address, check if it's still unused
+            if (cachedChangeAddressRef.current) {
+                const balanceData = await fetchAddressBalance(cachedChangeAddressRef.current);
+                if (Number(balanceData.balance) === 0) {
+                    setChangeAddress(cachedChangeAddressRef.current);
+                    setChangeAddressLoading(false);
+                    return;
+                }
+            }
+
+            let index = 0;
+            while (true) {
+                const addr = props.bip32.getAddress(1, index);
+                const balanceData = await fetchAddressBalance(addr);
+                if (Number(balanceData.balance) === 0) {
+                    cachedChangeAddressRef.current = addr;
+                    setChangeAddress(addr);
+                    setChangeAddressIndex(index);
+                    setChangeAddressLoading(false);
+                    return;
+                }
+                index++;
+            }
+        })();
+    }, [form.values.useChangeAddress]);
 
     useEffect(() => {
         if (props.mempoolEntryToReplace) {
@@ -170,7 +228,59 @@ export default function SendForm(props: SendFormProps) {
         });
     }, 3000);
 
+    const verifyChangeAddress = async (): Promise<boolean> => {
+        const notifId = notifications.show({
+            title: 'Action Required',
+            message: 'Please verify the change address on your device',
+            loading: true,
+            autoClose: false,
+        });
+
+        try {
+            const derivationPath = "44'/111111'/0'/1/" + changeAddressIndex;
+            const { address } = await getAddress(derivationPath, true);
+
+            if (address === changeAddress) {
+                notifications.hide(notifId);
+                notifications.show({
+                    title: 'Success',
+                    message: 'Change address verified!',
+                });
+                return true;
+            } else {
+                notifications.hide(notifId);
+                notifications.show({
+                    title: 'Address not verified',
+                    message: 'Address does not match',
+                });
+                return false;
+            }
+        } catch (e) {
+            notifications.hide(notifId);
+            if (e.statusText === 'CONDITIONS_OF_USE_NOT_SATISFIED' && e.message) {
+                notifications.show({
+                    title: 'Address not verified',
+                    message: e.message,
+                });
+            } else {
+                console.error(e);
+                notifications.show({
+                    title: 'Address not verified',
+                    message: 'Failed to verify address on the device',
+                    color: 'red',
+                });
+            }
+
+            return false;
+        }
+    };
+
     const signAndSend = async () => {
+        if (form.values.useChangeAddress && changeAddress) {
+            const verified = await verifyChangeAddress();
+            if (!verified) return;
+        }
+
         setConfirming(true);
         const notifId = notifications.show({
             title: 'Confirming',
@@ -188,7 +298,10 @@ export default function SendForm(props: SendFormProps) {
                     form.values.sendTo,
                     selectedUtxos,
                     props.addressContext.derivationPath,
-                    props.addressContext.address,
+                    form.values.useChangeAddress ? changeAddress : props.addressContext.address,
+                    form.values.useChangeAddress
+                        ? `44'/111111'/0'/1/${changeAddressIndex}`
+                        : props.addressContext.derivationPath,
                     form.values.includeFeeInAmount,
                     kasToSompi(form.values.fee),
                 );
@@ -388,10 +501,34 @@ export default function SendForm(props: SendFormProps) {
                     )}
                 </Group>
 
+                <Checkbox
+                    {...form.getInputProps('useChangeAddress', { type: 'checkbox' })}
+                    label='Use change address'
+                    disabled={confirming || changeAddressLoading}
+                />
+
+                {form.values.useChangeAddress && changeAddress && (
+                    <Text size='sm' style={{ overflowWrap: 'break-word' }}>
+                        Change will be sent to: <AddressText address={changeAddress} />
+                    </Text>
+                )}
+
+                {changeAddressLoading && (
+                    <Group>
+                        <Loader size='xs' />
+                        <Text size='sm'>Finding unused change address...</Text>
+                    </Group>
+                )}
+
                 <Button
                     fullWidth
                     onClick={signAndSend}
-                    disabled={confirming || !canSendAmount || !form.isValid()}
+                    disabled={
+                        confirming ||
+                        !canSendAmount ||
+                        !form.isValid() ||
+                        (form.values.useChangeAddress && changeAddressLoading)
+                    }
                 >
                     Sign with Ledger and Send {form.isValid()}
                 </Button>

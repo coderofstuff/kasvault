@@ -16,7 +16,7 @@ export default function AddressText(props) {
             <Text fw='600' c={'brand'} component='span'>
                 {prefix}
             </Text>
-            <Text fw='600' c={'gray.4'} component='span'>
+            <Text fw='600' c={'gray.4'} component='span' style={{ wordBreak: 'break-all' }}>
                 {mid}
             </Text>
             <Text fw='600' c={'brand'} component='span'>

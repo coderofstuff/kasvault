@@ -39,6 +39,8 @@ import styles from './overview-tab.module.css';
 import { sompiToKas } from '../../lib/kaspa-util';
 import { ISelectedAddress } from './types';
 import { IMempoolEntry } from '../../lib/kaspa-rpc/kaspa';
+import KaspaBIP32 from '../../lib/bip32';
+import SettingsStore from '../../lib/settings-store';
 
 interface OverviewTabProps {
     containerWidth: number;
@@ -52,6 +54,8 @@ interface OverviewTabProps {
     setAddresses: (addresses: any[]) => void;
     addresses: any[];
     deviceType: string;
+    bip32?: KaspaBIP32;
+    userSettings?: SettingsStore;
 }
 
 export default function OverviewTab(props: OverviewTabProps) {
@@ -195,6 +199,8 @@ export default function OverviewTab(props: OverviewTabProps) {
                 <SendForm
                     onSuccess={updateAddressDetails}
                     addressContext={selectedAddress}
+                    bip32={props.bip32}
+                    userSettings={props.userSettings}
                     mempoolEntryToReplace={props.mempoolEntryToReplace}
                 />
             );

@@ -634,6 +634,8 @@ export default function Dashboard() {
                             deviceType={deviceType}
                             mempoolEntryToReplace={mempoolEntryToReplace}
                             setPendingTxId={setPendingTxId}
+                            bip32={bip32base}
+                            userSettings={userSettings}
                         />
                     </Tabs.Panel>
 
