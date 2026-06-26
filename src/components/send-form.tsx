@@ -237,7 +237,8 @@ export default function SendForm(props: SendFormProps) {
         });
 
         try {
-            const derivationPath = "44'/111111'/0'/1/" + changeAddressIndex;
+            const accountPath = props.addressContext.derivationPath.split('/')[2];
+            const derivationPath = `44'/111111'/${accountPath}/1/${changeAddressIndex}`;
             const { address } = await getAddress(derivationPath, true);
 
             if (address === changeAddress) {
@@ -300,7 +301,9 @@ export default function SendForm(props: SendFormProps) {
                     props.addressContext.derivationPath,
                     form.values.useChangeAddress ? changeAddress : props.addressContext.address,
                     form.values.useChangeAddress
-                        ? `44'/111111'/0'/1/${changeAddressIndex}`
+                        ? `44'/111111'/${
+                              props.addressContext.derivationPath.split('/')[2]
+                          }/1/${changeAddressIndex}`
                         : props.addressContext.derivationPath,
                     form.values.includeFeeInAmount,
                     kasToSompi(form.values.fee),
