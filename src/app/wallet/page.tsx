@@ -582,14 +582,16 @@ export default function Dashboard() {
         // This gives us a unique key we can use
         const storageKey = sha256(bip32base.rootNode.publicKey.toString('hex')).toString();
 
-        // Build available accounts from discovered used accounts
+        // Build available accounts: always show Account 0, plus all accounts up to the last one with usage
         const accounts = [{ value: '0', label: 'Account 0' }];
-        for (let i = 0; i <= 50; i++) {
-            if (usedAccounts.has(i)) {
-                accounts.push({ value: String(i + 1), label: `Account ${i + 1}` });
-            } else {
-                break;
+        let maxUsedAccount = -1;
+        for (const acc of usedAccounts) {
+            if (acc > maxUsedAccount) {
+                maxUsedAccount = acc;
             }
+        }
+        for (let i = 1; i <= maxUsedAccount; i++) {
+            accounts.push({ value: String(i), label: `Account ${i}` });
         }
         setAvailableAccounts(accounts);
 
