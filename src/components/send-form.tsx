@@ -11,7 +11,7 @@ import {
     Text,
     NumberInput,
     UnstyledButton,
-    // Tooltip,
+    Tooltip,
     Loader,
 } from '@mantine/core';
 import { useTimeout, useDisclosure, useViewportSize } from '@mantine/hooks';
@@ -33,7 +33,7 @@ import KaspaBIP32 from '../lib/bip32';
 import SettingsStore from '../lib/settings-store';
 import { kasToSompi, sompiToKas, NETWORK_UTXO_LIMIT } from '../lib/kaspa-util';
 import { IMempoolEntry } from '../lib/kaspa-rpc';
-// import { IconAlertCircle } from '@tabler/icons-react';
+import { IconInfoCircle } from '@tabler/icons-react';
 
 interface SendFormProps {
     // TODO: set correct typing
@@ -53,6 +53,7 @@ export default function SendForm(props: SendFormProps) {
     const [canSendAmount, setCanSendAmount] = useState(false);
     const [changeAddress, setChangeAddress] = useState<string>();
     const [changeAddressLoading, setChangeAddressLoading] = useState(false);
+    const compoundRef = useRef(false);
 
     const [changeAddressIndex, setChangeAddressIndex] = useState(0);
     const cachedChangeAddressRef = useRef<string>();
@@ -129,6 +130,13 @@ export default function SendForm(props: SendFormProps) {
 
         props.onSuccess?.(result);
     };
+
+    useEffect(() => {
+        if (compoundRef.current && canSendAmount) {
+            compoundRef.current = false;
+            signAndSend();
+        }
+    }, [canSendAmount]);
 
     useEffect(() => {
         resetState();
@@ -535,6 +543,35 @@ export default function SendForm(props: SendFormProps) {
                 >
                     Sign with Ledger and Send {form.isValid()}
                 </Button>
+
+                <Button
+                    fullWidth
+                    variant='default'
+                    onClick={() => {
+                        const compoundableUtxos = props.addressContext.utxos.slice(
+                            0,
+                            NETWORK_UTXO_LIMIT,
+                        );
+                        const compoundAmount = sompiToKas(
+                            compoundableUtxos.reduce((acc, utxo) => acc + utxo.amount, 0),
+                        );
+
+                        compoundRef.current = true;
+                        form.setValues({
+                            sendTo: props.addressContext.address,
+                            amount: compoundAmount,
+                            includeFeeInAmount: true,
+                        });
+                    }}
+                    disabled={confirming}
+                >
+                    <Group justify='center'>
+                        Compound
+                        <Tooltip label='Consolidate UTXOs by sending the max amount allowed back to the same address'>
+                            <IconInfoCircle style={{ cursor: 'help' }} />
+                        </Tooltip>
+                    </Group>
+                </Button>
             </Stack>
             <Modal
                 centered
@@ -551,7 +588,7 @@ export default function SendForm(props: SendFormProps) {
                     <Text fw={600}>Transaction ID</Text>
 
                     <Anchor
-                        href={`https://explorer.kaspa.org/txs/${form.values.sentTxId}`}
+                        href={`https://kaspa.stream/transactions/${form.values.sentTxId}`}
                         target='_blank'
                         c='brand'
                         w={'calc(var(--modal-size) - 6rem)'}
