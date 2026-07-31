@@ -20,12 +20,14 @@ import {
     Text,
     Select,
     Loader,
+    Group,
 } from '@mantine/core';
 import Header from '../../components/header';
 import AddressesTab from './addresses-tab';
 import OverviewTab from './overview-tab';
 import TransactionsTab from './transactions-tab';
 import { LockedDeviceError } from '@ledgerhq/errors';
+import { IconPlus } from '@tabler/icons-react';
 import sha256 from 'crypto-js/sha256';
 
 import KaspaBIP32 from '../../lib/bip32';
@@ -406,6 +408,73 @@ async function discoverDemoAccounts() {
     return { accounts, usedAccounts: new Set<number>() };
 }
 
+async function createNewAccount(
+    bip32Accounts,
+    usedAccounts,
+    availableAccounts,
+    setBip32Accounts,
+    setUsedAccounts,
+    setAvailableAccounts,
+    setAccount,
+    setUserSettings,
+    deviceType,
+) {
+    const highestAccount = Math.max(...availableAccounts.map((a) => Number(a.value)));
+    const nextAccount = highestAccount + 1;
+
+    if (!usedAccounts.has(highestAccount)) {
+        notifications.show({
+            title: 'New account not created when unused account exists',
+            color: 'yellow',
+            message: `Use Account ${highestAccount} first before creating a new account`,
+            autoClose: false,
+        });
+        return;
+    }
+
+    if (deviceType !== 'demo') {
+        const accountPath = `44'/111111'/${nextAccount}'`;
+        const xpub = await getXPubFromLedger(accountPath);
+        const bip32 = new KaspaBIP32(xpub.compressedPublicKey, xpub.chainCode);
+
+        let hasUsage = false;
+        for (let i = 0; i < 2; i++) {
+            const addr = bip32.getAddress(0, i);
+            const balanceData = await fetchAddressBalance(addr);
+            if (Number(balanceData.balance) > 0) {
+                hasUsage = true;
+                break;
+            }
+        }
+
+        const newAccounts = new Map(bip32Accounts);
+        newAccounts.set(nextAccount, bip32);
+        setBip32Accounts(newAccounts);
+
+        if (hasUsage) {
+            const newUsedAccounts = new Set(usedAccounts);
+            newUsedAccounts.add(nextAccount);
+            setUsedAccounts(newUsedAccounts);
+        }
+
+        const storageKey = sha256(bip32.rootNode.publicKey.toString('hex')).toString();
+        const settings = new SettingsStore(storageKey, nextAccount);
+        setUserSettings(settings);
+    } else {
+        const xpub = getDemoXPub();
+        const bip32 = new KaspaBIP32(xpub.compressedPublicKey, xpub.chainCode);
+        const newAccounts = new Map(bip32Accounts);
+        newAccounts.set(nextAccount, bip32);
+        setBip32Accounts(newAccounts);
+    }
+
+    setAvailableAccounts([
+        ...availableAccounts,
+        { value: String(nextAccount), label: `Account ${nextAccount}` },
+    ]);
+    setAccount(nextAccount);
+}
+
 function getDemoXPub() {
     const chainCode = Buffer.from([
         11, 165, 153, 169, 197, 186, 209, 16, 96, 101, 234, 180, 123, 72, 239, 160, 112, 244, 179,
@@ -581,8 +650,10 @@ export default function Dashboard() {
         // We need to somehow differentiate between different devices
         // This gives us a unique key we can use
         const storageKey = sha256(bip32base.rootNode.publicKey.toString('hex')).toString();
+        setUserSettings(new SettingsStore(storageKey, account));
+    }, [bip32Accounts, deviceType, account]);
 
-        // Build available accounts: always show Account 0, plus all accounts up to the last one with usage
+    useEffect(() => {
         const accounts = [{ value: '0', label: 'Account 0' }];
         let maxUsedAccount = -1;
         for (const acc of usedAccounts) {
@@ -594,9 +665,7 @@ export default function Dashboard() {
             accounts.push({ value: String(i), label: `Account ${i}` });
         }
         setAvailableAccounts(accounts);
-
-        setUserSettings(new SettingsStore(storageKey, account));
-    }, [bip32Accounts, usedAccounts, deviceType, account]);
+    }, [usedAccounts]);
 
     useEffect(() => {
         if (!userSettings) {
@@ -653,13 +722,35 @@ export default function Dashboard() {
         <Stack className={styles.main}>
             <Header
                 accountSelector={
-                    <Select
-                        data={availableAccounts}
-                        value={String(account)}
-                        onChange={(val) => setAccount(Number(val))}
-                        size='xs'
-                        w={120}
-                    />
+                    <Group gap={4}>
+                        <Select
+                            data={availableAccounts}
+                            value={String(account)}
+                            onChange={(val) => setAccount(Number(val))}
+                            size='xs'
+                            w={120}
+                        />
+                        <Button
+                            size='xs'
+                            variant='default'
+                            p={4}
+                            onClick={() =>
+                                createNewAccount(
+                                    bip32Accounts,
+                                    usedAccounts,
+                                    availableAccounts,
+                                    setBip32Accounts,
+                                    setUsedAccounts,
+                                    setAvailableAccounts,
+                                    setAccount,
+                                    setUserSettings,
+                                    deviceType,
+                                )
+                            }
+                        >
+                            <IconPlus size={16} />
+                        </Button>
+                    </Group>
                 }
             >
                 <Breadcrumbs>{breadcrumbs}</Breadcrumbs>
