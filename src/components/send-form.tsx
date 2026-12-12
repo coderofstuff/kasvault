@@ -4,6 +4,7 @@ import {
     Anchor,
     Button,
     Checkbox,
+    Divider,
     Group,
     TextInput,
     Modal,
@@ -33,7 +34,7 @@ import KaspaBIP32 from '../lib/bip32';
 import SettingsStore from '../lib/settings-store';
 import { kasToSompi, sompiToKas, NETWORK_UTXO_LIMIT } from '../lib/kaspa-util';
 import { IMempoolEntry } from '../lib/kaspa-rpc';
-import { IconInfoCircle } from '@tabler/icons-react';
+import { IconInfoCircle, IconShield, IconShieldCheckFilled } from '@tabler/icons-react';
 
 interface SendFormProps {
     // TODO: set correct typing
@@ -53,6 +54,10 @@ export default function SendForm(props: SendFormProps) {
     const [canSendAmount, setCanSendAmount] = useState(false);
     const [changeAddress, setChangeAddress] = useState<string>();
     const [changeAddressLoading, setChangeAddressLoading] = useState(false);
+    const [verifyingChangeAddress, setVerifyingChangeAddress] = useState(false);
+    const [changeAddressVerified, setChangeAddressVerified] = useState(false);
+    const [changeRequired, setChangeRequired] = useState(false);
+    const [changeAmountSompi, setChangeAmountSompi] = useState(0);
     const compoundRef = useRef(false);
 
     const [changeAddressIndex, setChangeAddressIndex] = useState(0);
@@ -72,10 +77,12 @@ export default function SendForm(props: SendFormProps) {
             includeFeeInAmount: false,
             manualFee: false,
             fee: 0,
-            useChangeAddress: false,
+            useChangeAddress: true,
             sentAmount: '',
             sentTo: '',
             sentTxId: '',
+            sentChangeAddress: '',
+            sentChangeAmount: 0,
             replacedTxId: '',
         },
         validate: {
@@ -96,7 +103,14 @@ export default function SendForm(props: SendFormProps) {
         let baseValues = { amount: '', sendTo: '', includeFeeInAmount: false };
 
         if (resetAllValues) {
-            form.setValues({ sentTo: '', sentTxId: '', sentAmount: '', ...baseValues });
+            form.setValues({
+                sentTo: '',
+                sentTxId: '',
+                sentAmount: '',
+                sentChangeAddress: '',
+                sentChangeAmount: 0,
+                ...baseValues,
+            });
         } else {
             form.setValues(baseValues);
         }
@@ -107,7 +121,9 @@ export default function SendForm(props: SendFormProps) {
             ? (Number(form.values.amount) - Number(form.values.fee)).toFixed(8)
             : form.values.amount;
 
-        const usedChangeAddress = form.values.useChangeAddress;
+        // The change address counts as used only when the transaction actually
+        // created a change output: checkbox on, change required, address found
+        const usedChangeAddress = form.values.useChangeAddress && changeRequired && !!changeAddress;
         const lastIndex = changeAddressIndex;
 
         form.setValues({
@@ -115,6 +131,10 @@ export default function SendForm(props: SendFormProps) {
             sentTxId: result.transactionId,
             replacedTxId: result.replacedTransactionId || '',
             sentAmount: targetAmount,
+            // Capture the change details for the success modal before the
+            // change-address state advances to the next index below
+            sentChangeAddress: usedChangeAddress ? changeAddress : '',
+            sentChangeAmount: usedChangeAddress ? sompiToKas(changeAmountSompi) : 0,
             fee: 0,
             manualFee: false,
         });
@@ -124,8 +144,18 @@ export default function SendForm(props: SendFormProps) {
         resetState();
 
         if (usedChangeAddress && lastIndex >= 0) {
-            cachedChangeAddressRef.current = undefined;
             props.userSettings?.setSetting('lastChangeIndex', lastIndex);
+
+            // Advance to the next change address so subsequent sends don't
+            // reuse the one that just received change
+            const nextIndex = lastIndex + 1;
+            const nextAddress = props.bip32?.getAddress(1, nextIndex);
+            if (nextAddress) {
+                cachedChangeAddressRef.current = nextAddress;
+                setChangeAddress(nextAddress);
+                setChangeAddressIndex(nextIndex);
+                setChangeAddressVerified(false);
+            }
         }
 
         props.onSuccess?.(result);
@@ -141,11 +171,13 @@ export default function SendForm(props: SendFormProps) {
     useEffect(() => {
         resetState();
         setChangeAddress(undefined);
+        setChangeAddressVerified(false);
     }, [props.addressContext]);
 
     useEffect(() => {
         if (!form.values.useChangeAddress) {
             setChangeAddress(undefined);
+            setChangeAddressVerified(false);
             return;
         }
 
@@ -170,6 +202,7 @@ export default function SendForm(props: SendFormProps) {
                 if (Number(balanceData.balance) === 0) {
                     cachedChangeAddressRef.current = addr;
                     setChangeAddress(addr);
+                    setChangeAddressVerified(false);
                     setChangeAddressIndex(index);
                     setChangeAddressLoading(false);
                     return;
@@ -284,12 +317,17 @@ export default function SendForm(props: SendFormProps) {
         }
     };
 
-    const signAndSend = async () => {
-        if (form.values.useChangeAddress && changeAddress) {
+    const verifyChangeAddressOnDemand = async () => {
+        setVerifyingChangeAddress(true);
+        try {
             const verified = await verifyChangeAddress();
-            if (!verified) return;
+            setChangeAddressVerified(verified);
+        } finally {
+            setVerifyingChangeAddress(false);
         }
+    };
 
+    const signAndSend = async () => {
         setConfirming(true);
         const notifId = notifications.show({
             title: 'Confirming',
@@ -389,6 +427,8 @@ export default function SendForm(props: SendFormProps) {
                     autoClose: false,
                     loading: false,
                 });
+                setChangeRequired(false);
+                setChangeAmountSompi(0);
                 setCanSendAmount(false);
             } else if (hasEnough) {
                 let changeAmount = utxoTotalAmount - kasToSompi(amount);
@@ -404,6 +444,12 @@ export default function SendForm(props: SendFormProps) {
                     expectedFee += changeAmount;
                 }
 
+                // A change output is only created when the remainder is at least
+                // 0.0001 KAS (same rule as createTransaction); below that the dust
+                // is added to the fee and the transaction has a single output
+                setChangeRequired(changeAmount >= 10000);
+                setChangeAmountSompi(changeAmount);
+
                 calculatedFee = sompiToKas(expectedFee);
                 const afterFeeDisplay = sompiToKas(kasToSompi(amount) - expectedFee);
                 setCanSendAmount(true);
@@ -412,6 +458,8 @@ export default function SendForm(props: SendFormProps) {
                     setAmountDescription(`Amount after fee: ${afterFeeDisplay}`);
                 }
             } else {
+                setChangeRequired(false);
+                setChangeAmountSompi(0);
                 setCanSendAmount(false);
                 setSelectedUtxos([]);
             }
@@ -425,6 +473,8 @@ export default function SendForm(props: SendFormProps) {
             }
         } else {
             setMinimumFee(0);
+            setChangeRequired(false);
+            setChangeAmountSompi(0);
             setCanSendAmount(false);
             setAmountDescription('');
         }
@@ -512,16 +562,42 @@ export default function SendForm(props: SendFormProps) {
                     )}
                 </Group>
 
-                <Checkbox
-                    {...form.getInputProps('useChangeAddress', { type: 'checkbox' })}
-                    label='Use change address'
-                    disabled={confirming || changeAddressLoading}
-                />
+                <Divider />
 
-                {form.values.useChangeAddress && changeAddress && (
+                <Group justify='space-between' align='center'>
+                    <Checkbox
+                        {...form.getInputProps('useChangeAddress', { type: 'checkbox' })}
+                        label='Use change address'
+                        disabled={confirming || changeAddressLoading}
+                    />
+
+                    {form.values.useChangeAddress && changeAddress && changeRequired && (
+                        <Button
+                            size='xs'
+                            variant='default'
+                            onClick={verifyChangeAddressOnDemand}
+                            disabled={confirming || changeAddressLoading || verifyingChangeAddress}
+                            rightSection={
+                                changeAddressVerified ? (
+                                    <IconShieldCheckFilled style={{ color: 'green' }} size={16} />
+                                ) : (
+                                    <IconShield size={16} />
+                                )
+                            }
+                        >
+                            Verify on Device
+                        </Button>
+                    )}
+                </Group>
+
+                {form.values.useChangeAddress && changeAddress && changeRequired && (
                     <Text size='sm' style={{ overflowWrap: 'break-word' }}>
                         Change will be sent to: <AddressText address={changeAddress} />
                     </Text>
+                )}
+
+                {form.values.useChangeAddress && canSendAmount && !changeRequired && (
+                    <Text size='sm'>No change address for this transaction</Text>
                 )}
 
                 {changeAddressLoading && (
@@ -544,34 +620,37 @@ export default function SendForm(props: SendFormProps) {
                     Sign with Ledger and Send {form.isValid()}
                 </Button>
 
-                <Button
-                    fullWidth
-                    variant='default'
-                    onClick={() => {
-                        const compoundableUtxos = props.addressContext.utxos.slice(
-                            0,
-                            NETWORK_UTXO_LIMIT,
-                        );
-                        const compoundAmount = sompiToKas(
-                            compoundableUtxos.reduce((acc, utxo) => acc + utxo.amount, 0),
-                        );
+                {/* Compound button temporarily hidden; kept for future re-enable */}
+                {false && (
+                    <Button
+                        fullWidth
+                        variant='default'
+                        onClick={() => {
+                            const compoundableUtxos = props.addressContext.utxos.slice(
+                                0,
+                                NETWORK_UTXO_LIMIT,
+                            );
+                            const compoundAmount = sompiToKas(
+                                compoundableUtxos.reduce((acc, utxo) => acc + utxo.amount, 0),
+                            );
 
-                        compoundRef.current = true;
-                        form.setValues({
-                            sendTo: props.addressContext.address,
-                            amount: compoundAmount,
-                            includeFeeInAmount: true,
-                        });
-                    }}
-                    disabled={confirming}
-                >
-                    <Group justify='center'>
-                        Compound
-                        <Tooltip label='Consolidate UTXOs by sending the max amount allowed back to the same address'>
-                            <IconInfoCircle style={{ cursor: 'help' }} />
-                        </Tooltip>
-                    </Group>
-                </Button>
+                            compoundRef.current = true;
+                            form.setValues({
+                                sendTo: props.addressContext.address,
+                                amount: compoundAmount,
+                                includeFeeInAmount: true,
+                            });
+                        }}
+                        disabled={confirming}
+                    >
+                        <Group justify='center'>
+                            Compound
+                            <Tooltip label='Consolidate UTXOs by sending the max amount allowed back to the same address'>
+                                <IconInfoCircle style={{ cursor: 'help' }} />
+                            </Tooltip>
+                        </Group>
+                    </Button>
+                )}
             </Stack>
             <Modal
                 centered
@@ -598,10 +677,8 @@ export default function SendForm(props: SendFormProps) {
                     </Anchor>
 
                     <Text component='h2' fw={600}>
-                        {form.values.sentAmount} KAS
+                        Sent {form.values.sentAmount} KAS to
                     </Text>
-
-                    <Text>sent to</Text>
 
                     <Text
                         w={'calc(var(--modal-size) - 6rem)'}
@@ -609,6 +686,19 @@ export default function SendForm(props: SendFormProps) {
                     >
                         <AddressText address={form.values.sentTo} />
                     </Text>
+
+                    {form.values.sentChangeAddress && (
+                        <>
+                            <Divider />
+                            <Text fw={600}>Change {form.values.sentChangeAmount} KAS sent to</Text>
+                            <Text
+                                w={'calc(var(--modal-size) - 6rem)'}
+                                style={{ overflowWrap: 'break-word' }}
+                            >
+                                <AddressText address={form.values.sentChangeAddress} />
+                            </Text>
+                        </>
+                    )}
 
                     <Button onClick={closeSuccessModal}>Close</Button>
                 </Stack>

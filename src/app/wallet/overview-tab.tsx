@@ -5,7 +5,7 @@ import {
     ScrollArea,
     Text,
     CopyButton,
-    UnstyledButton,
+    Button,
     SegmentedControl,
     Tooltip,
     Notification,
@@ -291,24 +291,22 @@ export default function OverviewTab(props: OverviewTabProps) {
                                     </>
                                 )}
                             </CopyButton>
-
-                            <Tooltip label='Verify Address on device'>
-                                <UnstyledButton onClick={verifyAddress}>
-                                    {isAddressVerified ? (
-                                        <IconShieldCheckFilled
-                                            size='18.5px'
-                                            className={styles['verified-icon']}
-                                        />
-                                    ) : (
-                                        <IconShield
-                                            color='white'
-                                            size='18.5px'
-                                            className={styles['verify-icon']}
-                                        />
-                                    )}
-                                </UnstyledButton>
-                            </Tooltip>
                         </Text>
+
+                        <Button
+                            size='xs'
+                            variant='default'
+                            onClick={verifyAddress}
+                            rightSection={
+                                isAddressVerified ? (
+                                    <IconShieldCheckFilled style={{ color: 'green' }} size={16} />
+                                ) : (
+                                    <IconShield size={16} />
+                                )
+                            }
+                        >
+                            Verify on Device
+                        </Button>
 
                         <KaspaQrCode value={selectedAddress.address} />
 
