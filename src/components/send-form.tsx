@@ -679,7 +679,7 @@ export default function SendForm(props: SendFormProps) {
                         href={`https://kaspa.stream/transactions/${form.values.sentTxId}`}
                         target='_blank'
                         c='brand'
-                        w={'calc(var(--modal-size, 30rem) - 6rem)'}
+                        w={'calc(var(--modal-size) - 6rem)'}
                         style={{ overflowWrap: 'break-word' }}
                     >
                         {form.values.sentTxId}
@@ -690,7 +690,7 @@ export default function SendForm(props: SendFormProps) {
                     </Text>
 
                     <Text
-                        w={'calc(var(--modal-size, 30rem) - 6rem)'}
+                        w={'calc(var(--modal-size) - 6rem)'}
                         style={{ overflowWrap: 'break-word' }}
                     >
                         <AddressText address={form.values.sentTo} />
@@ -700,7 +700,7 @@ export default function SendForm(props: SendFormProps) {
                         <>
                             <Text fw={600}>Change {form.values.sentChangeAmount} KAS sent to</Text>
                             <Text
-                                w={'calc(var(--modal-size, 30rem) - 6rem)'}
+                                w={'calc(var(--modal-size) - 6rem)'}
                                 style={{ overflowWrap: 'break-word' }}
                             >
                                 <AddressText address={form.values.sentChangeAddress} />

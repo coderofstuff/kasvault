@@ -780,7 +780,31 @@ export default function Dashboard() {
                                     setAccount,
                                     setUserSettings,
                                     deviceType,
-                                )
+                                ).catch((e) => {
+                                    console.error(e);
+                                    if (e instanceof LockedDeviceError) {
+                                        notifications.show({
+                                            title: 'Error',
+                                            message: e.message,
+                                            autoClose: false,
+                                            color: 'red',
+                                        });
+                                    } else if (e.message) {
+                                        notifications.show({
+                                            title: 'Error',
+                                            message: `Unable to create new account: ${e.message}`,
+                                            autoClose: false,
+                                            color: 'red',
+                                        });
+                                    } else {
+                                        notifications.show({
+                                            title: 'Error',
+                                            message: 'Unable to create new account',
+                                            autoClose: false,
+                                            color: 'red',
+                                        });
+                                    }
+                                })
                             }
                         >
                             <IconPlus size={16} />
