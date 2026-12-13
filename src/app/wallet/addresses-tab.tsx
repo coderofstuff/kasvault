@@ -52,7 +52,7 @@ export default function AddressesTab(props: IAddressesTabProps) {
             >
                 <Table.Td>
                     <Stack className={styles.small} justify='space-between'>
-                        <Text className={styles.address} w={width - 40}>
+                        <Text component='div' className={styles.address} w={width - 40}>
                             <Group wrap='nowrap'>
                                 <AddressText address={row.address} />
                                 {row.addressType === 1 && (
@@ -100,7 +100,7 @@ export default function AddressesTab(props: IAddressesTabProps) {
                 <Group>
                     {props.selectedAddress ? (
                         <Stack className={styles.small} justify='space-between'>
-                            <Text className={styles.address} w={width - 40}>
+                            <Text component='div' className={styles.address} w={width - 40}>
                                 <Group wrap='nowrap'>
                                     <AddressText address={props.selectedAddress.address} />
                                     {props.selectedAddress.addressType === 1 && (

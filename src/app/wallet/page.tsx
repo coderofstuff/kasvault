@@ -9,12 +9,25 @@ import {
     isLedgerTransportInitialized,
 } from '../../lib/ledger';
 import { useState, useEffect } from 'react';
-import { Stack, Tabs, Breadcrumbs, Anchor, Button, Center, Modal, Text } from '@mantine/core';
+import {
+    Stack,
+    Tabs,
+    Breadcrumbs,
+    Anchor,
+    Button,
+    Center,
+    Modal,
+    Text,
+    Select,
+    Loader,
+    Group,
+} from '@mantine/core';
 import Header from '../../components/header';
 import AddressesTab from './addresses-tab';
 import OverviewTab from './overview-tab';
 import TransactionsTab from './transactions-tab';
 import { LockedDeviceError } from '@ledgerhq/errors';
+import { IconPlus } from '@tabler/icons-react';
 import sha256 from 'crypto-js/sha256';
 
 import KaspaBIP32 from '../../lib/bip32';
@@ -27,8 +40,8 @@ import { kasToSompi, sompiToKas, NETWORK_UTXO_LIMIT } from '../../lib/kaspa-util
 import { IMempoolEntry } from '../../lib/kaspa-rpc/kaspa';
 import { IAddressData, ISelectedAddress } from './types';
 
-let loadingAddressBatch = false;
-let addressInitialized = false;
+const addressLoading = new Map<number, boolean>();
+const addressInitialized = new Map<number, boolean>();
 
 const addressFilter = (lastReceiveIndex, lastChangeIndex) => {
     return (addressData, index) => {
@@ -54,7 +67,7 @@ function loadAddressDetails(rawAddress) {
     });
 }
 
-async function scanAddressType(bip32, addressType, startIndex) {
+async function scanAddressType(bip32, addressType, startIndex, account) {
     let nonEmptyAddressFound = true;
     let scanIndexStart = startIndex;
     let latestWithFunds = -1;
@@ -80,7 +93,7 @@ async function scanAddressType(bip32, addressType, startIndex) {
             addressIndex < scanIndexStart + batchSize;
             addressIndex++
         ) {
-            const address = bip32.getAddress(addressType, addressIndex);
+            const address = bip32.getAddress(addressType, addressIndex, account);
 
             promises.push(
                 new Promise(async (resolve, reject) => {
@@ -125,13 +138,14 @@ async function loadAddressesForType(
     callbackSetRawAddresses,
     lastReceiveIndex,
     lastChangeIndex,
+    account,
 ) {
     if (lastIndex < 0) {
         return;
     }
 
     for (let addressIndex = 0; addressIndex <= lastIndex; addressIndex++) {
-        const derivationPath = `44'/111111'/0'/${addressType}/${addressIndex}`;
+        const derivationPath = `44'/111111'/${account}'/${addressType}/${addressIndex}`;
         const address = bip32.getAddress(addressType, addressIndex);
         const addressData: IAddressData = {
             key: address,
@@ -173,15 +187,21 @@ async function loadAddressesForType(
     }
 }
 
-async function loadOrScanAddressBatch(bip32, callback, callbackSetRawAddresses, userSettings) {
-    if (loadingAddressBatch || addressInitialized) {
+async function loadOrScanAddressBatch(
+    bip32,
+    callback,
+    callbackSetRawAddresses,
+    userSettings,
+    account,
+) {
+    if (addressLoading.get(account) || addressInitialized.get(account)) {
         return;
     }
 
     let lastReceiveIndex = userSettings.getSetting('lastReceiveIndex');
     let lastChangeIndex = userSettings.getSetting('lastChangeIndex');
 
-    loadingAddressBatch = true;
+    addressLoading.set(account, true);
 
     try {
         let rawAddresses: IAddressData[] = [];
@@ -199,10 +219,13 @@ async function loadOrScanAddressBatch(bip32, callback, callbackSetRawAddresses, 
             console.info('Initial load detected. Scanning for addresses');
 
             try {
-                const result = await scanAddressType(bip32, 0, 0);
+                const result = await scanAddressType(bip32, 0, 0, account);
                 lastReceiveIndex = result.latestWithFunds >= 0 ? result.latestWithFunds : 0;
                 totalAddressesFound += result.addressesWithBalancesFound;
                 userSettings.setSetting('lastReceiveIndex', lastReceiveIndex);
+                if (result.addressesWithBalancesFound > 0) {
+                    userSettings.setSetting('hasTransactions', true);
+                }
                 console.info(
                     'Receive address scan complete. Last index with funds:',
                     lastReceiveIndex,
@@ -223,10 +246,13 @@ async function loadOrScanAddressBatch(bip32, callback, callbackSetRawAddresses, 
         // Scan change addresses (type 1)
         if (lastChangeIndex < 0) {
             try {
-                const result = await scanAddressType(bip32, 1, 0);
+                const result = await scanAddressType(bip32, 1, 0, account);
                 lastChangeIndex = result.latestWithFunds >= 0 ? result.latestWithFunds : -1;
                 totalAddressesFound += result.addressesWithBalancesFound;
                 userSettings.setSetting('lastChangeIndex', lastChangeIndex);
+                if (result.addressesWithBalancesFound > 0) {
+                    userSettings.setSetting('hasTransactions', true);
+                }
                 console.info(
                     'Change address scan complete. Last index with funds:',
                     lastChangeIndex,
@@ -249,12 +275,14 @@ async function loadOrScanAddressBatch(bip32, callback, callbackSetRawAddresses, 
         if (notifId) {
             notifications.hide(notifId);
         }
-        notifications.show({
-            title: 'Initial scan complete',
-            message: `${totalAddressesFound} ${
-                totalAddressesFound <= 1 ? 'address' : 'addresses'
-            } with balance found`,
-        });
+        if (totalAddressesFound > 0) {
+            notifications.show({
+                title: 'Initial scan complete',
+                message: `${totalAddressesFound} ${
+                    totalAddressesFound <= 1 ? 'address' : 'addresses'
+                } with balance found`,
+            });
+        }
 
         // Load receive addresses
         await loadAddressesForType(
@@ -266,6 +294,7 @@ async function loadOrScanAddressBatch(bip32, callback, callbackSetRawAddresses, 
             callbackSetRawAddresses,
             lastReceiveIndex,
             lastChangeIndex,
+            account,
         );
 
         // Load change addresses
@@ -278,10 +307,11 @@ async function loadOrScanAddressBatch(bip32, callback, callbackSetRawAddresses, 
             callbackSetRawAddresses,
             lastReceiveIndex,
             lastChangeIndex,
+            account,
         );
     } finally {
-        addressInitialized = true;
-        loadingAddressBatch = false;
+        addressInitialized.set(account, true);
+        addressLoading.set(account, false);
     }
 }
 
@@ -327,10 +357,122 @@ async function demoLoadAddress(bip32, setAddresses, setRawAddresses, lastReceive
         });
     }
 }
+async function getXPubFromLedger(accountPath) {
+    const { chainCode, compressedPublicKey } = await getAddress(accountPath);
 
-async function getXPubFromLedger() {
-    const { chainCode, compressedPublicKey } = await getAddress("44'/111111'/0'");
     return { chainCode, compressedPublicKey };
+}
+
+async function discoverAccounts() {
+    const accounts = new Map<number, KaspaBIP32>();
+    const usedAccounts = new Set<number>();
+    let accountIndex = 0;
+
+    while (true) {
+        const accountPath = `44'/111111'/${accountIndex}'`;
+        const xpub = await getXPubFromLedger(accountPath);
+        const bip32 = new KaspaBIP32(xpub.compressedPublicKey, xpub.chainCode);
+
+        // Check if this account has been used by scanning first 2 receive addresses
+        let hasUsage = false;
+        for (let i = 0; i < 2; i++) {
+            const addr = bip32.getAddress(0, i);
+            const balanceData = await fetchAddressBalance(addr);
+            if (Number(balanceData.balance) > 0) {
+                hasUsage = true;
+                break;
+            }
+        }
+
+        accounts.set(accountIndex, bip32);
+        if (hasUsage) {
+            usedAccounts.add(accountIndex);
+        }
+        console.info(`Discovered account ${accountIndex} (hasUsage: ${hasUsage})`);
+
+        if (!hasUsage && accountIndex > 0) {
+            // Load this account but don't continue scanning further
+            break;
+        }
+
+        accountIndex++;
+    }
+
+    return { accounts, usedAccounts };
+}
+
+async function discoverDemoAccounts() {
+    const accounts = new Map<number, KaspaBIP32>();
+    const xpub = getDemoXPub();
+    accounts.set(0, new KaspaBIP32(xpub.compressedPublicKey, xpub.chainCode));
+    return { accounts, usedAccounts: new Set<number>() };
+}
+
+async function createNewAccount(
+    bip32Accounts,
+    usedAccounts,
+    availableAccounts,
+    setBip32Accounts,
+    setUsedAccounts,
+    setAvailableAccounts,
+    setAccount,
+    setUserSettings,
+    deviceType,
+) {
+    const highestAccount = Math.max(...availableAccounts.map((a) => Number(a.value)));
+    const nextAccount = highestAccount + 1;
+
+    if (!usedAccounts.has(highestAccount)) {
+        notifications.show({
+            title: 'New account not created when unused account exists',
+            color: 'yellow',
+            message: `Use Account ${highestAccount} first before creating a new account`,
+            autoClose: false,
+        });
+        return;
+    }
+
+    if (deviceType !== 'demo') {
+        const accountPath = `44'/111111'/${nextAccount}'`;
+        const xpub = await getXPubFromLedger(accountPath);
+        const bip32 = new KaspaBIP32(xpub.compressedPublicKey, xpub.chainCode);
+
+        let hasUsage = false;
+        for (let i = 0; i < 2; i++) {
+            const addr = bip32.getAddress(0, i);
+            const balanceData = await fetchAddressBalance(addr);
+            if (Number(balanceData.balance) > 0) {
+                hasUsage = true;
+                break;
+            }
+        }
+
+        const newAccounts = new Map(bip32Accounts);
+        newAccounts.set(nextAccount, bip32);
+        setBip32Accounts(newAccounts);
+
+        if (hasUsage) {
+            const newUsedAccounts = new Set(usedAccounts);
+            newUsedAccounts.add(nextAccount);
+            setUsedAccounts(newUsedAccounts);
+        }
+
+        const storageKey = sha256(bip32.rootNode.publicKey.toString('hex')).toString();
+        const settings = new SettingsStore(storageKey, nextAccount);
+        setUserSettings(settings);
+    } else {
+        const xpub = getDemoXPub();
+        const bip32 = new KaspaBIP32(xpub.compressedPublicKey, xpub.chainCode);
+        const newAccounts = new Map(bip32Accounts);
+        newAccounts.set(nextAccount, bip32);
+        setBip32Accounts(newAccounts);
+    }
+
+    setAvailableAccounts([
+        ...availableAccounts,
+        { value: String(nextAccount), label: `Account ${nextAccount}` },
+    ]);
+    setAccount(nextAccount);
 }
 
 function getDemoXPub() {
@@ -353,14 +495,21 @@ export default function Dashboard() {
     const [addresses, setAddresses] = useState<IAddressData[]>([]);
     const [rawAddresses, setRawAddresses] = useState<IAddressData[]>([]);
     const [selectedAddress, setSelectedAddress] = useState<ISelectedAddress | null>(null);
+    const [account, setAccount] = useState(0);
+    const [availableAccounts, setAvailableAccounts] = useState<{ value: string; label: string }[]>([
+        { value: '0', label: 'Account 0' },
+    ]);
     const [activeTab, setActiveTab] = useState('addresses');
     const [isTransportInitialized, setTransportInitialized] = useState(false);
-    const [bip32base, setBIP32Base] = useState<KaspaBIP32>();
+    const [bip32Accounts, setBip32Accounts] = useState<Map<number, KaspaBIP32>>(new Map());
+    const [usedAccounts, setUsedAccounts] = useState<Set<number>>(new Set());
     const [userSettings, setUserSettings] = useState<SettingsStore>();
     const [enableGenerate, setEnableGenerate] = useState(false);
     const [mempoolEntryToReplace, setMempoolEntryToReplace] = useState<IMempoolEntry | null>(null);
     const [pendingTxId, setPendingTxId] = useState<string | null>(null);
     const [showConnectModal, setShowConnectModal] = useState(false);
+    const [isLoadingAccount, setIsLoadingAccount] = useState(false);
+    const [isDiscoveringAccounts, setIsDiscoveringAccounts] = useState(false);
 
     const { ref: containerRef, width: containerWidth, height: containerHeight } = useElementSize();
 
@@ -369,10 +518,10 @@ export default function Dashboard() {
         try {
             const newReceiveAddressIndex = userSettings.getSetting('lastReceiveIndex') + 1;
 
-            const derivationPath = `44'/111111'/0'/0/${newReceiveAddressIndex}`;
+            const derivationPath = `44'/111111'/${account}'/0/${newReceiveAddressIndex}`;
             const { address } =
                 deviceType === 'demo'
-                    ? { address: bip32base.getAddress(0, newReceiveAddressIndex) }
+                    ? { address: bip32Accounts.get(account).getAddress(0, newReceiveAddressIndex) }
                     : await getAddress(derivationPath);
             const rawAddress: IAddressData = {
                 key: address,
@@ -451,8 +600,10 @@ export default function Dashboard() {
 
         if (deviceType === 'demo') {
             setTransportInitialized(true);
-            const xpub = getDemoXPub();
-            setBIP32Base(new KaspaBIP32(xpub.compressedPublicKey, xpub.chainCode));
+            discoverDemoAccounts().then(({ accounts, usedAccounts }) => {
+                setBip32Accounts(accounts);
+                setUsedAccounts(usedAccounts);
+            });
             return () => {};
         }
 
@@ -466,9 +617,13 @@ export default function Dashboard() {
                     if (!unloaded) {
                         setTransportInitialized(true);
 
-                        return getXPubFromLedger().then((xpub) =>
-                            setBIP32Base(new KaspaBIP32(xpub.compressedPublicKey, xpub.chainCode)),
-                        );
+                        setIsDiscoveringAccounts(true);
+                        return discoverAccounts()
+                            .then(({ accounts, usedAccounts }) => {
+                                setBip32Accounts(accounts);
+                                setUsedAccounts(usedAccounts);
+                            })
+                            .finally(() => setIsDiscoveringAccounts(false));
                     }
 
                     return null;
@@ -488,47 +643,97 @@ export default function Dashboard() {
         return () => {
             unloaded = true;
         };
-    }, [isTransportInitialized, deviceType, bip32base]);
+    }, [isTransportInitialized, deviceType, bip32Accounts]);
 
     useEffect(() => {
-        if (!bip32base) {
-            return;
+        const accounts = [{ value: '0', label: 'Account 0' }];
+        let maxUsedAccount = -1;
+        for (const acc of usedAccounts) {
+            if (acc > maxUsedAccount) {
+                maxUsedAccount = acc;
+            }
+        }
+        for (let i = 1; i <= maxUsedAccount; i++) {
+            accounts.push({ value: String(i), label: `Account ${i}` });
+        }
+        setAvailableAccounts(accounts);
+    }, [usedAccounts]);
+
+    useEffect(() => {
+        // Derive this account's settings store synchronously inside the load
+        // effect. Deriving it from state (set in a separate effect) meant an
+        // account switch ran this effect with the previous account's store:
+        // it would scan the new account's addresses and write those results
+        // into the previous account's settings, corrupting them
+        const bip32Account0 = bip32Accounts.get(0);
+        if (!bip32Account0) {
+            return () => {};
         }
 
         // We need to somehow differentiate between different devices
         // This gives us a unique key we can use
-        const storageKey = sha256(bip32base.rootNode.publicKey.toString('hex')).toString();
+        const storageKey = sha256(bip32Account0.rootNode.publicKey.toString('hex')).toString();
+        const settings = new SettingsStore(storageKey, account);
+        setUserSettings(settings);
 
-        setUserSettings(new SettingsStore(storageKey));
-    }, [bip32base, deviceType]);
-
-    useEffect(() => {
-        if (!userSettings) {
-            return;
-        }
-        // If not yet initialized, don't do anything yet
+        const bip32base = bip32Accounts.get(account);
         if (!bip32base) {
-            setAddresses([]);
-            setRawAddresses([]);
-            return;
+            return () => {};
         }
+
+        // Show loading state immediately on account switch
+        setIsLoadingAccount(true);
+        setSelectedAddress(null);
+        setActiveTab('addresses');
+        setEnableGenerate(false);
+
+        addressInitialized.delete(account);
+        addressLoading.delete(account);
+        setAddresses([]);
+        setRawAddresses([]);
+
+        // Ignore results from loads superseded by an account switch (or by
+        // unmount): an in-flight load's callbacks would otherwise deliver the
+        // previous account's addresses into the current view
+        let cancelled = false;
+        const deliverAddresses = (addrs) => {
+            if (!cancelled) setAddresses(addrs);
+        };
+        const deliverRawAddresses = (raws) => {
+            if (!cancelled) setRawAddresses(raws);
+        };
 
         if (deviceType === 'usb' || deviceType === 'bluetooth') {
-            loadOrScanAddressBatch(bip32base, setAddresses, setRawAddresses, userSettings).finally(
-                () => {
+            loadOrScanAddressBatch(
+                bip32base,
+                deliverAddresses,
+                deliverRawAddresses,
+                settings,
+                account,
+            ).finally(() => {
+                if (!cancelled) {
                     setEnableGenerate(true);
-                },
-            );
+                    setIsLoadingAccount(false);
+                }
+            });
         } else if (deviceType === 'demo') {
-            userSettings.setSetting('lastReceiveIndex', 0);
+            settings.setSetting('lastReceiveIndex', 0);
             demoLoadAddress(
                 bip32base,
-                setAddresses,
-                setRawAddresses,
-                userSettings.getSetting('lastReceiveIndex'),
-            );
+                deliverAddresses,
+                deliverRawAddresses,
+                settings.getSetting('lastReceiveIndex'),
+            ).finally(() => {
+                if (!cancelled) {
+                    setIsLoadingAccount(false);
+                }
+            });
         }
-    }, [bip32base, userSettings, deviceType]);
+
+        return () => {
+            cancelled = true;
+        };
+    }, [bip32Accounts, deviceType, account]);
 
     const breadcrumbs = [
         <Anchor key='home' href={'/'}>
@@ -538,7 +743,75 @@ export default function Dashboard() {
 
     return (
         <Stack className={styles.main}>
-            <Header>
+            <Header
+                accountSelector={
+                    <Group gap={4}>
+                        <Select
+                            data={availableAccounts}
+                            value={String(account)}
+                            onChange={(val) => {
+                                // Clear the outgoing account's data in the same
+                                // batch as the account change so the previous
+                                // account's info never paints between the two
+                                setIsLoadingAccount(true);
+                                setSelectedAddress(null);
+                                setActiveTab('addresses');
+                                setEnableGenerate(false);
+                                setAddresses([]);
+                                setRawAddresses([]);
+                                setAccount(Number(val));
+                            }}
+                            size='xs'
+                            w={120}
+                            disabled={isLoadingAccount || isDiscoveringAccounts}
+                        />
+                        <Button
+                            size='xs'
+                            variant='default'
+                            p={4}
+                            onClick={() =>
+                                createNewAccount(
+                                    bip32Accounts,
+                                    usedAccounts,
+                                    availableAccounts,
+                                    setBip32Accounts,
+                                    setUsedAccounts,
+                                    setAvailableAccounts,
+                                    setAccount,
+                                    setUserSettings,
+                                    deviceType,
+                                ).catch((e) => {
+                                    console.error(e);
+                                    if (e instanceof LockedDeviceError) {
+                                        notifications.show({
+                                            title: 'Error',
+                                            message: e.message,
+                                            autoClose: false,
+                                            color: 'red',
+                                        });
+                                    } else if (e.message) {
+                                        notifications.show({
+                                            title: 'Error',
+                                            message: `Unable to create new account: ${e.message}`,
+                                            autoClose: false,
+                                            color: 'red',
+                                        });
+                                    } else {
+                                        notifications.show({
+                                            title: 'Error',
+                                            message: 'Unable to create new account',
+                                            autoClose: false,
+                                            color: 'red',
+                                        });
+                                    }
+                                })
+                            }
+                        >
+                            <IconPlus size={16} />
+                        </Button>
+                    </Group>
+                }
+            >
                 <Breadcrumbs>{breadcrumbs}</Breadcrumbs>
             </Header>
 
@@ -557,14 +830,13 @@ export default function Dashboard() {
                             initTransport(deviceType)
                                 .then(() => {
                                     setTransportInitialized(true);
-                                    return getXPubFromLedger().then((xpub) =>
-                                        setBIP32Base(
-                                            new KaspaBIP32(
-                                                xpub.compressedPublicKey,
-                                                xpub.chainCode,
-                                            ),
-                                        ),
-                                    );
+                                    setIsDiscoveringAccounts(true);
+                                    return discoverAccounts()
+                                        .then(({ accounts, usedAccounts }) => {
+                                            setBip32Accounts(accounts);
+                                            setUsedAccounts(usedAccounts);
+                                        })
+                                        .finally(() => setIsDiscoveringAccounts(false));
                                 })
                                 .catch((e) => {
                                     if (e.name === 'TransportOpenUserCancelled') {
@@ -606,20 +878,28 @@ export default function Dashboard() {
                     </Tabs.List>
 
                     <Tabs.Panel value='addresses'>
-                        <AddressesTab
-                            addresses={addresses}
-                            selectedAddress={selectedAddress}
-                            setSelectedAddress={setSelectedAddress}
-                            setActiveTab={setActiveTab}
-                            containerWidth={containerWidth}
-                            containerHeight={containerHeight}
-                        />
+                        {isLoadingAccount ? (
+                            <Center p='xl'>
+                                <Loader size='lg' />
+                            </Center>
+                        ) : (
+                            <>
+                                <AddressesTab
+                                    addresses={addresses}
+                                    selectedAddress={selectedAddress}
+                                    setSelectedAddress={setSelectedAddress}
+                                    setActiveTab={setActiveTab}
+                                    containerWidth={containerWidth}
+                                    containerHeight={containerHeight}
+                                />
 
-                        <Center>
-                            <Button onClick={generateNewAddress} disabled={!enableGenerate}>
-                                Generate New Address
-                            </Button>
-                        </Center>
+                                <Center>
+                                    <Button onClick={generateNewAddress} disabled={!enableGenerate}>
+                                        Generate New Address
+                                    </Button>
+                                </Center>
+                            </>
+                        )}
                     </Tabs.Panel>
 
                     <Tabs.Panel value='overview'>
@@ -634,6 +914,8 @@ export default function Dashboard() {
                             deviceType={deviceType}
                             mempoolEntryToReplace={mempoolEntryToReplace}
                             setPendingTxId={setPendingTxId}
+                            bip32={bip32Accounts.get(account)}
+                            userSettings={userSettings}
                         />
                     </Tabs.Panel>
 

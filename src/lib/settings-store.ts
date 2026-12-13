@@ -1,8 +1,8 @@
 class SettingsStore {
     storageKey: string;
     settings: Object;
-    constructor(storageKey: string) {
-        this.storageKey = `kasvault:${storageKey}`;
+    constructor(storageKey: string, account: number = 0) {
+        this.storageKey = `kasvault:${storageKey}:account${account}`;
 
         const storedSettings: string = localStorage.getItem(this.storageKey);
 

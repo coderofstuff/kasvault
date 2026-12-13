@@ -409,6 +409,7 @@ export function createTransaction(
     utxosInput: any,
     derivationPath: string,
     changeAddress: string,
+    changeDerivationPath: string = derivationPath,
     feeIncluded: boolean = false,
     requiredFee: number = 0,
 ) {
@@ -435,6 +436,16 @@ export function createTransaction(
 
     const path = derivationPath.split('/');
     console.info('Split Path:', path);
+
+    let accountIndex = 0;
+
+    if (/^\d+'$/.test(path[2])) {
+        accountIndex = Number(path[2].substring(0, path[2].length - 1));
+    } else {
+        throw new Error(`Unexpected account value: ${path[2]}`);
+    }
+
+    console.info('Account Index (hardened):', accountIndex);
 
     const inputs: TransactionInput[] = utxos.map(
         (utxo) =>
@@ -473,14 +484,17 @@ export function createTransaction(
         console.info(`Adding dust change ${changeAmount} sompi to fee`);
     }
 
+    const changePath = changeDerivationPath.split('/');
+
     const tx = new Transaction({
+        account: 0x80000000 + accountIndex,
         version: 0,
         inputs,
         outputs,
         // Make sure to send it back to myself
         // Path here must match the script public key passed
-        changeAddressType: Number(path[3]),
-        changeAddressIndex: Number(path[4]),
+        changeAddressType: Number(changePath[3]),
+        changeAddressIndex: Number(changePath[4]),
     });
 
     console.info('tx before sign', tx);

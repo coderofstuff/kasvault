@@ -6,7 +6,8 @@ export default function Header(props) {
     return (
         <Group className={styles.header}>
             <div className={styles.child}>{props.children}</div>
-            <div>
+            <Group>
+                {props.accountSelector}
                 <a href='https://kaspa.org' target='_blank' rel='noopener noreferrer'>
                     <Image
                         src='/kaspa-icon.svg'
@@ -16,7 +17,7 @@ export default function Header(props) {
                         height={48}
                     />
                 </a>
-            </div>
+            </Group>
         </Group>
     );
 }

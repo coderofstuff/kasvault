@@ -5,7 +5,7 @@ import {
     ScrollArea,
     Text,
     CopyButton,
-    UnstyledButton,
+    Button,
     SegmentedControl,
     Tooltip,
     Notification,
@@ -39,6 +39,8 @@ import styles from './overview-tab.module.css';
 import { sompiToKas } from '../../lib/kaspa-util';
 import { ISelectedAddress } from './types';
 import { IMempoolEntry } from '../../lib/kaspa-rpc/kaspa';
+import KaspaBIP32 from '../../lib/bip32';
+import SettingsStore from '../../lib/settings-store';
 
 interface OverviewTabProps {
     containerWidth: number;
@@ -52,6 +54,8 @@ interface OverviewTabProps {
     setAddresses: (addresses: any[]) => void;
     addresses: any[];
     deviceType: string;
+    bip32?: KaspaBIP32;
+    userSettings?: SettingsStore;
 }
 
 export default function OverviewTab(props: OverviewTabProps) {
@@ -195,6 +199,8 @@ export default function OverviewTab(props: OverviewTabProps) {
                 <SendForm
                     onSuccess={updateAddressDetails}
                     addressContext={selectedAddress}
+                    bip32={props.bip32}
+                    userSettings={props.userSettings}
                     mempoolEntryToReplace={props.mempoolEntryToReplace}
                 />
             );
@@ -285,24 +291,22 @@ export default function OverviewTab(props: OverviewTabProps) {
                                     </>
                                 )}
                             </CopyButton>
-
-                            <Tooltip label='Verify Address on device'>
-                                <UnstyledButton onClick={verifyAddress}>
-                                    {isAddressVerified ? (
-                                        <IconShieldCheckFilled
-                                            size='18.5px'
-                                            className={styles['verified-icon']}
-                                        />
-                                    ) : (
-                                        <IconShield
-                                            color='white'
-                                            size='18.5px'
-                                            className={styles['verify-icon']}
-                                        />
-                                    )}
-                                </UnstyledButton>
-                            </Tooltip>
                         </Text>
+
+                        <Button
+                            size='xs'
+                            variant='default'
+                            onClick={verifyAddress}
+                            rightSection={
+                                isAddressVerified ? (
+                                    <IconShieldCheckFilled style={{ color: 'green' }} size={16} />
+                                ) : (
+                                    <IconShield size={16} />
+                                )
+                            }
+                        >
+                            Verify on Device
+                        </Button>
 
                         <KaspaQrCode value={selectedAddress.address} />
 
