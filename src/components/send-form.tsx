@@ -28,6 +28,7 @@ import {
     fetchAddressBalance,
     getAddress,
 } from '../lib/ledger';
+import { findUnusedChangeAddress } from '../lib/change-address';
 import AddressText from '../components/address-text';
 import { useForm } from '@mantine/form';
 import KaspaBIP32 from '../lib/bip32';
@@ -61,7 +62,6 @@ export default function SendForm(props: SendFormProps) {
     const compoundRef = useRef(false);
 
     const [changeAddressIndex, setChangeAddressIndex] = useState(0);
-    const cachedChangeAddressRef = useRef<string>();
     // const [currFeeRate, setCurrFeeRate] = useState<IFeeEstimate | null>(null);
 
     const [isSuccessModalOpen, { open: openSuccessModal, close: closeSuccessModal }] =
@@ -151,7 +151,6 @@ export default function SendForm(props: SendFormProps) {
             const nextIndex = lastIndex + 1;
             const nextAddress = props.bip32?.getAddress(1, nextIndex);
             if (nextAddress) {
-                cachedChangeAddressRef.current = nextAddress;
                 setChangeAddress(nextAddress);
                 setChangeAddressIndex(nextIndex);
                 setChangeAddressVerified(false);
@@ -169,9 +168,12 @@ export default function SendForm(props: SendFormProps) {
     }, [canSendAmount]);
 
     useEffect(() => {
+        // Reset the per-source-address form fields, but keep the change
+        // address: it is derived from the account-level bip32, so switching
+        // receive addresses within the same account does not change it.
+        // Switching accounts unmounts this form (setSelectedAddress(null)),
+        // so there is no stale cross-account state to clear.
         resetState();
-        setChangeAddress(undefined);
-        setChangeAddressVerified(false);
     }, [props.addressContext]);
 
     useEffect(() => {
@@ -181,36 +183,43 @@ export default function SendForm(props: SendFormProps) {
             return;
         }
 
+        // Only look for a change address when the transaction actually needs
+        // one. Before details are entered changeRequired is false, so no scan
+        // runs and no "Finding unused change address" loader shows.
+        if (!changeRequired) {
+            return;
+        }
+
         (async () => {
-            if (!props.bip32) return;
+            const bip32 = props.bip32;
+            if (!bip32) return;
             setChangeAddressLoading(true);
 
-            // If we have a previously found cached address, check if it's still unused
-            if (cachedChangeAddressRef.current) {
-                const balanceData = await fetchAddressBalance(cachedChangeAddressRef.current);
-                if (Number(balanceData.balance) === 0) {
-                    setChangeAddress(cachedChangeAddressRef.current);
-                    setChangeAddressLoading(false);
-                    return;
-                }
-            }
+            // Floor the scan past every change address already assigned as
+            // change: a just-used change address can still report zero balance
+            // while its transaction is unconfirmed, so scanning from 0 could
+            // re-pick it.
+            const lastChangeIndex = props.userSettings?.getSetting('lastChangeIndex') ?? -1;
+            const startIndex = Math.max(0, lastChangeIndex + 1);
 
-            let index = 0;
-            while (true) {
-                const addr = props.bip32.getAddress(1, index);
-                const balanceData = await fetchAddressBalance(addr);
-                if (Number(balanceData.balance) === 0) {
-                    cachedChangeAddressRef.current = addr;
-                    setChangeAddress(addr);
-                    setChangeAddressVerified(false);
-                    setChangeAddressIndex(index);
-                    setChangeAddressLoading(false);
-                    return;
-                }
-                index++;
+            const { address, index } = await findUnusedChangeAddress(
+                (i) => bip32.getAddress(1, i),
+                async (addr) => Number((await fetchAddressBalance(addr)).balance),
+                startIndex,
+            );
+
+            setChangeAddress(address);
+            setChangeAddressIndex(index);
+            // Only clear the verified badge when the change address actually
+            // changed: re-discovering the same unused address (e.g. after
+            // switching receive addresses within the same account, or re-running
+            // when changeRequired toggles) keeps its on-device verification.
+            if (address !== changeAddress) {
+                setChangeAddressVerified(false);
             }
+            setChangeAddressLoading(false);
         })();
-    }, [form.values.useChangeAddress]);
+    }, [form.values.useChangeAddress, changeRequired]);
 
     useEffect(() => {
         if (props.mempoolEntryToReplace) {
@@ -670,7 +679,7 @@ export default function SendForm(props: SendFormProps) {
                         href={`https://kaspa.stream/transactions/${form.values.sentTxId}`}
                         target='_blank'
                         c='brand'
-                        w={'calc(var(--modal-size) - 6rem)'}
+                        w={'calc(var(--modal-size, 30rem) - 6rem)'}
                         style={{ overflowWrap: 'break-word' }}
                     >
                         {form.values.sentTxId}
@@ -681,7 +690,7 @@ export default function SendForm(props: SendFormProps) {
                     </Text>
 
                     <Text
-                        w={'calc(var(--modal-size) - 6rem)'}
+                        w={'calc(var(--modal-size, 30rem) - 6rem)'}
                         style={{ overflowWrap: 'break-word' }}
                     >
                         <AddressText address={form.values.sentTo} />
@@ -689,10 +698,9 @@ export default function SendForm(props: SendFormProps) {
 
                     {form.values.sentChangeAddress && (
                         <>
-                            <Divider />
                             <Text fw={600}>Change {form.values.sentChangeAmount} KAS sent to</Text>
                             <Text
-                                w={'calc(var(--modal-size) - 6rem)'}
+                                w={'calc(var(--modal-size, 30rem) - 6rem)'}
                                 style={{ overflowWrap: 'break-word' }}
                             >
                                 <AddressText address={form.values.sentChangeAddress} />
