@@ -646,18 +646,6 @@ export default function Dashboard() {
     }, [isTransportInitialized, deviceType, bip32Accounts]);
 
     useEffect(() => {
-        const bip32base = bip32Accounts.get(0);
-        if (!bip32base) {
-            return;
-        }
-
-        // We need to somehow differentiate between different devices
-        // This gives us a unique key we can use
-        const storageKey = sha256(bip32base.rootNode.publicKey.toString('hex')).toString();
-        setUserSettings(new SettingsStore(storageKey, account));
-    }, [bip32Accounts, deviceType, account]);
-
-    useEffect(() => {
         const accounts = [{ value: '0', label: 'Account 0' }];
         let maxUsedAccount = -1;
         for (const acc of usedAccounts) {
@@ -672,9 +660,21 @@ export default function Dashboard() {
     }, [usedAccounts]);
 
     useEffect(() => {
-        if (!userSettings) {
+        // Derive this account's settings store synchronously inside the load
+        // effect. Deriving it from state (set in a separate effect) meant an
+        // account switch ran this effect with the previous account's store:
+        // it would scan the new account's addresses and write those results
+        // into the previous account's settings, corrupting them
+        const bip32Account0 = bip32Accounts.get(0);
+        if (!bip32Account0) {
             return () => {};
         }
+
+        // We need to somehow differentiate between different devices
+        // This gives us a unique key we can use
+        const storageKey = sha256(bip32Account0.rootNode.publicKey.toString('hex')).toString();
+        const settings = new SettingsStore(storageKey, account);
+        setUserSettings(settings);
 
         const bip32base = bip32Accounts.get(account);
         if (!bip32base) {
@@ -708,7 +708,7 @@ export default function Dashboard() {
                 bip32base,
                 deliverAddresses,
                 deliverRawAddresses,
-                userSettings,
+                settings,
                 account,
             ).finally(() => {
                 if (!cancelled) {
@@ -717,12 +717,12 @@ export default function Dashboard() {
                 }
             });
         } else if (deviceType === 'demo') {
-            userSettings.setSetting('lastReceiveIndex', 0);
+            settings.setSetting('lastReceiveIndex', 0);
             demoLoadAddress(
                 bip32base,
                 deliverAddresses,
                 deliverRawAddresses,
-                userSettings.getSetting('lastReceiveIndex'),
+                settings.getSetting('lastReceiveIndex'),
             ).finally(() => {
                 if (!cancelled) {
                     setIsLoadingAccount(false);
@@ -733,7 +733,7 @@ export default function Dashboard() {
         return () => {
             cancelled = true;
         };
-    }, [bip32Accounts, userSettings, deviceType, account]);
+    }, [bip32Accounts, deviceType, account]);
 
     const breadcrumbs = [
         <Anchor key='home' href={'/'}>
