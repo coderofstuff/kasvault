@@ -6,9 +6,9 @@ import { useNavigate } from 'react-router-dom';
 
 import { notifications } from '@mantine/notifications';
 
-import { Image, Stack, Group, Text } from '@mantine/core';
+import { Alert, Anchor, Image, Stack, Group, Text } from '@mantine/core';
 import { TransportOpenUserCancelled } from '@ledgerhq/errors';
-import { IconUsb, IconBluetooth } from '@tabler/icons-react';
+import { IconUsb, IconBluetooth, IconInfoCircle } from '@tabler/icons-react';
 
 import Header from '../components/header';
 import { useViewportSize } from '@mantine/hooks';
@@ -167,6 +167,22 @@ export default function Home() {
                     <Text>All Ledger devices</Text>
                 </Stack>
             </Group>
+
+            <Alert color='gray' w='100%' mt='auto' p='xs' style={{ borderRadius: 0 }}>
+                <Group justify='center' gap='xs' wrap='nowrap'>
+                    <IconInfoCircle size={16} />
+                    <Text>
+                        Kaspa is also officially supported in{' '}
+                        <Anchor
+                            href='https://support.ledger.com/article/12665738333853-zd'
+                            target='_blank'
+                            rel='noopener'
+                        >
+                            Ledger Wallet
+                        </Anchor>
+                    </Text>
+                </Group>
+            </Alert>
         </Stack>
     );
 }
