@@ -509,6 +509,7 @@ export default function Dashboard() {
     const [pendingTxId, setPendingTxId] = useState<string | null>(null);
     const [showConnectModal, setShowConnectModal] = useState(false);
     const [isLoadingAccount, setIsLoadingAccount] = useState(false);
+    const [isDiscoveringAccounts, setIsDiscoveringAccounts] = useState(false);
 
     const { ref: containerRef, width: containerWidth, height: containerHeight } = useElementSize();
 
@@ -616,10 +617,13 @@ export default function Dashboard() {
                     if (!unloaded) {
                         setTransportInitialized(true);
 
-                        return discoverAccounts().then(({ accounts, usedAccounts }) => {
-                            setBip32Accounts(accounts);
-                            setUsedAccounts(usedAccounts);
-                        });
+                        setIsDiscoveringAccounts(true);
+                        return discoverAccounts()
+                            .then(({ accounts, usedAccounts }) => {
+                                setBip32Accounts(accounts);
+                                setUsedAccounts(usedAccounts);
+                            })
+                            .finally(() => setIsDiscoveringAccounts(false));
                     }
 
                     return null;
@@ -729,6 +733,7 @@ export default function Dashboard() {
                             onChange={(val) => setAccount(Number(val))}
                             size='xs'
                             w={120}
+                            disabled={isLoadingAccount || isDiscoveringAccounts}
                         />
                         <Button
                             size='xs'
@@ -771,10 +776,13 @@ export default function Dashboard() {
                             initTransport(deviceType)
                                 .then(() => {
                                     setTransportInitialized(true);
-                                    return discoverAccounts().then(({ accounts, usedAccounts }) => {
-                                        setBip32Accounts(accounts);
-                                        setUsedAccounts(usedAccounts);
-                                    });
+                                    setIsDiscoveringAccounts(true);
+                                    return discoverAccounts()
+                                        .then(({ accounts, usedAccounts }) => {
+                                            setBip32Accounts(accounts);
+                                            setUsedAccounts(usedAccounts);
+                                        })
+                                        .finally(() => setIsDiscoveringAccounts(false));
                                 })
                                 .catch((e) => {
                                     if (e.name === 'TransportOpenUserCancelled') {
