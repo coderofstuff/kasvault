@@ -6,7 +6,20 @@ import { useNavigate } from 'react-router-dom';
 
 import { notifications } from '@mantine/notifications';
 
-import { Alert, Anchor, Image, Stack, Group, Text } from '@mantine/core';
+import {
+    Alert,
+    Anchor,
+    Button,
+    Checkbox,
+    Group,
+    Image,
+    List,
+    ListItem,
+    Modal,
+    Paper,
+    Stack,
+    Text,
+} from '@mantine/core';
 import { TransportOpenUserCancelled } from '@ledgerhq/errors';
 import { IconUsb, IconBluetooth, IconInfoCircle } from '@tabler/icons-react';
 
@@ -75,6 +88,17 @@ export default function Home() {
     const { width } = useViewportSize();
     const [siteHostname, setSiteHostname] = useState('INVALID SITE');
     const [isShowDemo, setIsShowDemo] = useState(false);
+    const [announcementOpen, setAnnouncementOpen] = useState(
+        () => !localStorage.getItem('kasvault:advisory-dismissed'),
+    );
+    const [dontShowAgain, setDontShowAgain] = useState(false);
+
+    const closeAnnouncement = () => {
+        if (dontShowAgain) {
+            localStorage.setItem('kasvault:advisory-dismissed', 'true');
+        }
+        setAnnouncementOpen(false);
+    };
 
     useEffect(() => {
         if (window.location.hostname === 'localhost') {
@@ -183,6 +207,78 @@ export default function Home() {
                     </Text>
                 </Group>
             </Alert>
+
+            <Modal
+                centered
+                opened={announcementOpen}
+                onClose={closeAnnouncement}
+                title='Advisory'
+                size='lg'
+            >
+                <Stack gap='sm'>
+                    <Text>
+                        Please be aware of Ledger's Security update affecting the Kaspa app at{' '}
+                        <Anchor
+                            href='https://x.com/Ledger/status/2131432810787283039'
+                            target='_blank'
+                            rel='noopener'
+                            style={{ overflowWrap: 'break-word' }}
+                        >
+                            https://x.com/Ledger/status/2131432810787283039
+                        </Anchor>{' '}
+                        and take action if necessary.
+                    </Text>
+                    <Text>
+                        It affects you if you have reused the same address multiple times whether
+                        you used Ledger Wallet or KasVault.
+                    </Text>
+                    <Text>Accounts that have only received are not at risk.</Text>
+                    <Text>Here's what to do from Ledger's post:</Text>
+                    <Paper
+                        p='md'
+                        radius='sm'
+                        style={{
+                            borderLeft: '3px solid #49EACB',
+                            background: 'rgba(73, 234, 203, 0.06)',
+                        }}
+                    >
+                        <List type='ordered'>
+                            <ListItem>
+                                Open Ledger Wallet, connect your device and go to My Ledger.
+                            </ListItem>
+                            <ListItem>
+                                Install the Ledger OS update when prompted and check on your device
+                                screen that it is genuine.
+                            </ListItem>
+                            <ListItem>
+                                After updating, reinstall your device apps from My Ledger and verify
+                                that each is running the latest version.
+                            </ListItem>
+                            <ListItem>
+                                If you have signed many transactions from the same address using an
+                                affected device app, move those funds to a new account after
+                                updating, as described in our earlier guidance:{' '}
+                                <Anchor
+                                    href='https://x.com/Ledger/status/2131323321278943706'
+                                    target='_blank'
+                                    rel='noopener'
+                                    style={{ overflowWrap: 'break-word' }}
+                                >
+                                    https://x.com/Ledger/status/2131323321278943706
+                                </Anchor>
+                            </ListItem>
+                        </List>
+                    </Paper>
+                    <Checkbox
+                        label="Don't show this again"
+                        checked={dontShowAgain}
+                        onChange={(e) => setDontShowAgain(e.currentTarget.checked)}
+                    />
+                    <Group justify='flex-end'>
+                        <Button onClick={closeAnnouncement}>Close</Button>
+                    </Group>
+                </Stack>
+            </Modal>
         </Stack>
     );
 }
