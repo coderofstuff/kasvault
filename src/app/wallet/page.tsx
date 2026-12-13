@@ -673,12 +673,12 @@ export default function Dashboard() {
 
     useEffect(() => {
         if (!userSettings) {
-            return;
+            return () => {};
         }
 
         const bip32base = bip32Accounts.get(account);
         if (!bip32base) {
-            return;
+            return () => {};
         }
 
         // Show loading state immediately on account switch
@@ -692,28 +692,47 @@ export default function Dashboard() {
         setAddresses([]);
         setRawAddresses([]);
 
+        // Ignore results from loads superseded by an account switch (or by
+        // unmount): an in-flight load's callbacks would otherwise deliver the
+        // previous account's addresses into the current view
+        let cancelled = false;
+        const deliverAddresses = (addrs) => {
+            if (!cancelled) setAddresses(addrs);
+        };
+        const deliverRawAddresses = (raws) => {
+            if (!cancelled) setRawAddresses(raws);
+        };
+
         if (deviceType === 'usb' || deviceType === 'bluetooth') {
             loadOrScanAddressBatch(
                 bip32base,
-                setAddresses,
-                setRawAddresses,
+                deliverAddresses,
+                deliverRawAddresses,
                 userSettings,
                 account,
             ).finally(() => {
-                setEnableGenerate(true);
-                setIsLoadingAccount(false);
+                if (!cancelled) {
+                    setEnableGenerate(true);
+                    setIsLoadingAccount(false);
+                }
             });
         } else if (deviceType === 'demo') {
             userSettings.setSetting('lastReceiveIndex', 0);
             demoLoadAddress(
                 bip32base,
-                setAddresses,
-                setRawAddresses,
+                deliverAddresses,
+                deliverRawAddresses,
                 userSettings.getSetting('lastReceiveIndex'),
             ).finally(() => {
-                setIsLoadingAccount(false);
+                if (!cancelled) {
+                    setIsLoadingAccount(false);
+                }
             });
         }
+
+        return () => {
+            cancelled = true;
+        };
     }, [bip32Accounts, userSettings, deviceType, account]);
 
     const breadcrumbs = [
@@ -730,7 +749,18 @@ export default function Dashboard() {
                         <Select
                             data={availableAccounts}
                             value={String(account)}
-                            onChange={(val) => setAccount(Number(val))}
+                            onChange={(val) => {
+                                // Clear the outgoing account's data in the same
+                                // batch as the account change so the previous
+                                // account's info never paints between the two
+                                setIsLoadingAccount(true);
+                                setSelectedAddress(null);
+                                setActiveTab('addresses');
+                                setEnableGenerate(false);
+                                setAddresses([]);
+                                setRawAddresses([]);
+                                setAccount(Number(val));
+                            }}
                             size='xs'
                             w={120}
                             disabled={isLoadingAccount || isDiscoveringAccounts}
