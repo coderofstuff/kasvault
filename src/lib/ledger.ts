@@ -8,6 +8,8 @@ import { publicKeyToAddress, addressToScriptPublicKey } from './kaspa-util';
 import { TransactionInput, TransactionOutput, Transaction } from 'hw-app-kaspa';
 import Kaspa from 'hw-app-kaspa';
 
+import type { IAddressesActiveEntry } from './used-address';
+
 import * as kaspa from './kaspa-rpc';
 import kaspaWasmUrl from './kaspa-rpc/kaspa_bg.wasm';
 
@@ -184,6 +186,21 @@ export async function fetchTransactionCount(address) {
     );
 
     return txCount.total || 0;
+}
+
+/**
+ * Checks transaction activity for a batch of addresses in a single request.
+ * "Active" means the address has had any transaction activity in the past,
+ * which is what the used-address detection needs. Keep batches small: the
+ * API rejects large ones (the caller chunks at 10).
+ *
+ * @param addresses - the addresses to check
+ * @returns one entry per address reported by the API: { address, active, lastTxBlockTime }
+ */
+export async function fetchAddressesActive(addresses: string[]): Promise<IAddressesActiveEntry[]> {
+    const { data } = await axios.post('https://api.kaspa.org/addresses/active', { addresses });
+
+    return data;
 }
 
 export type UtxoInfo = {

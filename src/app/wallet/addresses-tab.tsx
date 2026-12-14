@@ -15,7 +15,7 @@ import {
     Tooltip,
     UnstyledButton,
 } from '@mantine/core';
-import { IconCircleX, IconArrowLeftRight } from '@tabler/icons-react';
+import { IconCircleX, IconArrowLeftRight, IconInfoCircle } from '@tabler/icons-react';
 import { useEffect } from 'react';
 import { IAddressData, ISelectedAddress } from './types';
 
@@ -55,6 +55,17 @@ export default function AddressesTab(props: IAddressesTabProps) {
                         <Text component='div' className={styles.address} w={width - 40}>
                             <Group wrap='nowrap'>
                                 <AddressText address={row.address} />
+                                {row.hasTransactions && (
+                                    <Tooltip label='This address has been used to receive or send KAS'>
+                                        <Badge
+                                            variant='outline'
+                                            color='orange'
+                                            leftSection={<IconInfoCircle size={12} />}
+                                        >
+                                            Used
+                                        </Badge>
+                                    </Tooltip>
+                                )}
                                 {row.addressType === 1 && (
                                     <Badge
                                         variant='outline'
@@ -103,6 +114,17 @@ export default function AddressesTab(props: IAddressesTabProps) {
                             <Text component='div' className={styles.address} w={width - 40}>
                                 <Group wrap='nowrap'>
                                     <AddressText address={props.selectedAddress.address} />
+                                    {props.selectedAddress.hasTransactions && (
+                                        <Tooltip label='This address has been used to receive or send KAS'>
+                                            <Badge
+                                                variant='outline'
+                                                color='orange'
+                                                leftSection={<IconInfoCircle size={12} />}
+                                            >
+                                                Used
+                                            </Badge>
+                                        </Tooltip>
+                                    )}
                                     {props.selectedAddress.addressType === 1 && (
                                         <Badge
                                             variant='outline'

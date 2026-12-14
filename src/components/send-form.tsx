@@ -144,6 +144,10 @@ export default function SendForm(props: SendFormProps) {
         resetState();
 
         if (usedChangeAddress && lastIndex >= 0) {
+            // The change address received change in the transaction we just
+            // sent: it is used, whether or not a balance check would show it
+            // (the change output can be spent again before the next load).
+            props.userSettings?.markAddressUsed(1, lastIndex, changeAddress);
             props.userSettings?.setSetting('lastChangeIndex', lastIndex);
 
             // Advance to the next change address so subsequent sends don't

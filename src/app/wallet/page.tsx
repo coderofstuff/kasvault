@@ -6,6 +6,7 @@ import {
     fetchAddressDetails,
     initTransport,
     fetchAddressBalance,
+    fetchAddressesActive,
     isLedgerTransportInitialized,
 } from '../../lib/ledger';
 import { useState, useEffect } from 'react';
@@ -36,6 +37,7 @@ import { delay } from '../../lib/util';
 import { useElementSize } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
 import SettingsStore from '../../lib/settings-store';
+import { markActiveAddressesAsUsed, resolveUsedFromStoreAndBalance } from '../../lib/used-address';
 import { kasToSompi, sompiToKas, NETWORK_UTXO_LIMIT } from '../../lib/kaspa-util';
 import { IMempoolEntry } from '../../lib/kaspa-rpc/kaspa';
 import { IAddressData, ISelectedAddress } from './types';
@@ -54,17 +56,24 @@ const addressFilter = (lastReceiveIndex, lastChangeIndex) => {
     };
 };
 
-function loadAddressDetails(rawAddress) {
-    const fetchAddressPromise = fetchAddressDetails(rawAddress.address, rawAddress.derivationPath);
+async function loadAddressDetails(rawAddress, userSettings: SettingsStore) {
+    const addressDetails = await fetchAddressDetails(rawAddress.address, rawAddress.derivationPath);
 
-    return fetchAddressPromise.then((addressDetails) => {
-        rawAddress.balance = sompiToKas(Number(addressDetails.balance));
-        rawAddress.utxos = addressDetails.utxos;
-        // rawAddress.txCount = addressDetails.txCount;
-        rawAddress.loading = false;
+    const balanceSompi = Number(addressDetails.balance);
+    rawAddress.balance = sompiToKas(balanceSompi);
+    rawAddress.utxos = addressDetails.utxos;
+    // Store and balance answer without an API call; addresses whose balance
+    // check came back empty are resolved by the batched activity check
+    rawAddress.hasTransactions = resolveUsedFromStoreAndBalance(
+        rawAddress.address,
+        rawAddress.addressType,
+        rawAddress.addressIndex,
+        userSettings,
+        balanceSompi,
+    );
+    rawAddress.loading = false;
 
-        return rawAddress;
-    });
+    return rawAddress;
 }
 
 async function scanAddressType(bip32, addressType, startIndex, account) {
@@ -139,6 +148,7 @@ async function loadAddressesForType(
     lastReceiveIndex,
     lastChangeIndex,
     account,
+    userSettings: SettingsStore,
 ) {
     if (lastIndex < 0) {
         return;
@@ -170,7 +180,7 @@ async function loadAddressesForType(
         }
 
         promises.push(
-            loadAddressDetails(rawAddress).then((data) => {
+            loadAddressDetails(rawAddress, userSettings).then((data) => {
                 callback(rawAddresses.filter(addressFilter(lastReceiveIndex, lastChangeIndex)));
                 return data;
             }),
@@ -295,6 +305,7 @@ async function loadOrScanAddressBatch(
             lastReceiveIndex,
             lastChangeIndex,
             account,
+            userSettings,
         );
 
         // Load change addresses
@@ -308,7 +319,37 @@ async function loadOrScanAddressBatch(
             lastReceiveIndex,
             lastChangeIndex,
             account,
+            userSettings,
         );
+
+        // Addresses whose balance check came back empty and that are not
+        // already known used: confirm their transaction activity with the
+        // batched API (at most 10 addresses per request)
+        const candidates = rawAddresses.filter(
+            (rawAddress) => !rawAddress.hasTransactions && rawAddress.balance === 0,
+        );
+
+        try {
+            const activeAddresses = await markActiveAddressesAsUsed(
+                candidates,
+                userSettings,
+                fetchAddressesActive,
+            );
+
+            for (const rawAddress of rawAddresses) {
+                if (activeAddresses.has(rawAddress.address)) {
+                    rawAddress.hasTransactions = true;
+                }
+            }
+
+            if (activeAddresses.size > 0) {
+                callback(rawAddresses.filter(addressFilter(lastReceiveIndex, lastChangeIndex)));
+            }
+        } catch (e) {
+            // A failed activity check must not break address loading: the
+            // addresses simply won't show the Used marker this time
+            console.error('Failed to check address activity', e);
+        }
     } finally {
         addressInitialized.set(account, true);
         addressLoading.set(account, false);
@@ -327,6 +368,7 @@ async function demoLoadAddress(bip32, setAddresses, setRawAddresses, lastReceive
             derivationPath: `44'/111111'/0'/0/${i}`,
             utxos: [],
             loading: true,
+            hasTransactions: balance > 0,
         };
 
         currAddress.utxos.push({
@@ -541,11 +583,27 @@ export default function Dashboard() {
             try {
                 if (deviceType === 'demo') {
                     rawAddress.balance = Math.round(Math.random() * 10000);
+                    rawAddress.hasTransactions = rawAddress.balance > 0;
                     await delay(Math.round(Math.random() * 3000)).then(() => {
                         rawAddress.loading = false;
                     });
                 } else {
-                    await loadAddressDetails(rawAddress);
+                    await loadAddressDetails(rawAddress, userSettings);
+
+                    // The balance check came back empty: confirm activity
+                    // with a single batched API call
+                    if (!rawAddress.hasTransactions && rawAddress.balance === 0) {
+                        try {
+                            const activeAddresses = await markActiveAddressesAsUsed(
+                                [rawAddress],
+                                userSettings,
+                                fetchAddressesActive,
+                            );
+                            rawAddress.hasTransactions = activeAddresses.has(rawAddress.address);
+                        } catch (e) {
+                            console.error('Failed to check address activity', e);
+                        }
+                    }
                 }
 
                 setRawAddresses([...rawAddresses, rawAddress]);
