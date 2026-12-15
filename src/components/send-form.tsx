@@ -28,6 +28,7 @@ import {
     fetchAddressBalance,
     getAddress,
 } from '../lib/ledger';
+import { describeLedgerError } from '../lib/ledger-transport';
 import { findUnusedChangeAddress } from '../lib/change-address';
 import AddressText from '../components/address-text';
 import { useForm } from '@mantine/form';
@@ -144,6 +145,10 @@ export default function SendForm(props: SendFormProps) {
         resetState();
 
         if (usedChangeAddress && lastIndex >= 0) {
+            // The change address received change in the transaction we just
+            // sent: it is used, whether or not a balance check would show it
+            // (the change output can be spent again before the next load).
+            props.userSettings?.markAddressUsed(1, lastIndex, changeAddress);
             props.userSettings?.setSetting('lastChangeIndex', lastIndex);
 
             // Advance to the next change address so subsequent sends don't
@@ -317,7 +322,7 @@ export default function SendForm(props: SendFormProps) {
                 console.error(e);
                 notifications.show({
                     title: 'Address not verified',
-                    message: 'Failed to verify address on the device',
+                    message: describeLedgerError(e, 'Failed to verify address on the device'),
                     color: 'red',
                 });
             }
@@ -392,7 +397,7 @@ export default function SendForm(props: SendFormProps) {
                     notifications.show({
                         title: 'Error',
                         color: 'red',
-                        message: e.message,
+                        message: describeLedgerError(e, e.message),
                         loading: false,
                     });
                 }

@@ -2,6 +2,7 @@
 
 import styles from './page.module.css';
 import { initTransport, getAppAndVersion } from '../lib/ledger';
+import { describeLedgerError } from '../lib/ledger-transport';
 import { useNavigate } from 'react-router-dom';
 
 import { notifications } from '@mantine/notifications';
@@ -63,7 +64,10 @@ async function getAppData(navigate, deviceType = 'usb') {
             if (e.message) {
                 notifications.show({
                     title: 'Action Required',
-                    message: `Could not interact with the Ledger device: ${e.message}`,
+                    message: describeLedgerError(
+                        e,
+                        `Could not interact with the Ledger device: ${e.message}`,
+                    ),
                 });
             } else {
                 notifications.show({

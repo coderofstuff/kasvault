@@ -6,8 +6,10 @@ import {
     fetchAddressDetails,
     initTransport,
     fetchAddressBalance,
+    fetchAddressesActive,
     isLedgerTransportInitialized,
 } from '../../lib/ledger';
+import { describeLedgerError } from '../../lib/ledger-transport';
 import { useState, useEffect } from 'react';
 import {
     Stack,
@@ -35,7 +37,17 @@ import { delay } from '../../lib/util';
 
 import { useElementSize } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
-import SettingsStore from '../../lib/settings-store';
+import SettingsStore, {
+    pickRestoredAccount,
+    readInitialAccount,
+    readLastScannedAccount,
+    readLastDisplayedAccount,
+    readRememberedDevice,
+    rememberDevice,
+    writeLastScannedAccount,
+    writeLastDisplayedAccount,
+} from '../../lib/settings-store';
+import { markActiveAddressesAsUsed, resolveUsedFromStoreAndBalance } from '../../lib/used-address';
 import { kasToSompi, sompiToKas, NETWORK_UTXO_LIMIT } from '../../lib/kaspa-util';
 import { IMempoolEntry } from '../../lib/kaspa-rpc/kaspa';
 import { IAddressData, ISelectedAddress } from './types';
@@ -54,17 +66,24 @@ const addressFilter = (lastReceiveIndex, lastChangeIndex) => {
     };
 };
 
-function loadAddressDetails(rawAddress) {
-    const fetchAddressPromise = fetchAddressDetails(rawAddress.address, rawAddress.derivationPath);
+async function loadAddressDetails(rawAddress, userSettings: SettingsStore) {
+    const addressDetails = await fetchAddressDetails(rawAddress.address, rawAddress.derivationPath);
 
-    return fetchAddressPromise.then((addressDetails) => {
-        rawAddress.balance = sompiToKas(Number(addressDetails.balance));
-        rawAddress.utxos = addressDetails.utxos;
-        // rawAddress.txCount = addressDetails.txCount;
-        rawAddress.loading = false;
+    const balanceSompi = Number(addressDetails.balance);
+    rawAddress.balance = sompiToKas(balanceSompi);
+    rawAddress.utxos = addressDetails.utxos;
+    // Store and balance answer without an API call; addresses whose balance
+    // check came back empty are resolved by the batched activity check
+    rawAddress.hasTransactions = resolveUsedFromStoreAndBalance(
+        rawAddress.address,
+        rawAddress.addressType,
+        rawAddress.addressIndex,
+        userSettings,
+        balanceSompi,
+    );
+    rawAddress.loading = false;
 
-        return rawAddress;
-    });
+    return rawAddress;
 }
 
 async function scanAddressType(bip32, addressType, startIndex, account) {
@@ -139,6 +158,7 @@ async function loadAddressesForType(
     lastReceiveIndex,
     lastChangeIndex,
     account,
+    userSettings: SettingsStore,
 ) {
     if (lastIndex < 0) {
         return;
@@ -170,7 +190,7 @@ async function loadAddressesForType(
         }
 
         promises.push(
-            loadAddressDetails(rawAddress).then((data) => {
+            loadAddressDetails(rawAddress, userSettings).then((data) => {
                 callback(rawAddresses.filter(addressFilter(lastReceiveIndex, lastChangeIndex)));
                 return data;
             }),
@@ -295,6 +315,7 @@ async function loadOrScanAddressBatch(
             lastReceiveIndex,
             lastChangeIndex,
             account,
+            userSettings,
         );
 
         // Load change addresses
@@ -308,7 +329,41 @@ async function loadOrScanAddressBatch(
             lastReceiveIndex,
             lastChangeIndex,
             account,
+            userSettings,
         );
+
+        // Addresses whose balance check came back empty and that are not
+        // already known used: confirm their transaction activity with the
+        // batched API (at most 10 addresses per request)
+        const candidates = rawAddresses.filter(
+            (rawAddress) => !rawAddress.hasTransactions && rawAddress.balance === 0,
+        );
+
+        try {
+            const activity = await markActiveAddressesAsUsed(
+                candidates,
+                userSettings,
+                fetchAddressesActive,
+            );
+
+            for (const rawAddress of rawAddresses) {
+                if (activity.activeAddresses.has(rawAddress.address)) {
+                    rawAddress.hasTransactions = true;
+                } else if (activity.confirmedUnused.has(rawAddress.address)) {
+                    // The API explicitly reported this address inactive — the
+                    // only basis for showing the "Unused" label.
+                    rawAddress.isUnused = true;
+                }
+            }
+
+            if (activity.activeAddresses.size > 0 || activity.confirmedUnused.size > 0) {
+                callback(rawAddresses.filter(addressFilter(lastReceiveIndex, lastChangeIndex)));
+            }
+        } catch (e) {
+            // A failed activity check must not break address loading: the
+            // addresses simply won't show the Used/Unused markers this time
+            console.error('Failed to check address activity', e);
+        }
     } finally {
         addressInitialized.set(account, true);
         addressLoading.set(account, false);
@@ -327,6 +382,8 @@ async function demoLoadAddress(bip32, setAddresses, setRawAddresses, lastReceive
             derivationPath: `44'/111111'/0'/0/${i}`,
             utxos: [],
             loading: true,
+            hasTransactions: balance > 0,
+            isUnused: balance <= 0,
         };
 
         currAddress.utxos.push({
@@ -363,15 +420,48 @@ async function getXPubFromLedger(accountPath) {
     return { chainCode, compressedPublicKey };
 }
 
-async function discoverAccounts() {
-    const accounts = new Map<number, KaspaBIP32>();
+/**
+ * Scans for accounts, resuming after a previously scanned frontier:
+ *
+ * - accounts below startFrom only need their xpub: an earlier scan already
+ *   established they exist, so their usage checks are not repeated
+ * - from startFrom on, each account is checked for usage like a full
+ *   discovery, stopping at the first unused account
+ *
+ * Xpubs already in hand (e.g. fetched for the immediate account load) are
+ * reused instead of hitting the device again.
+ *
+ * @param startFrom - the account index to resume the usage scan at (0 = full scan)
+ * @param existingAccounts - xpubs already fetched this session
+ * @returns the merged accounts, the accounts this scan confirmed used, and
+ * the highest account index the scan reached
+ */
+async function resumeAccountScan(
+    startFrom: number,
+    existingAccounts: Map<number, KaspaBIP32> = new Map(),
+) {
+    const accounts = new Map(existingAccounts);
     const usedAccounts = new Set<number>();
-    let accountIndex = 0;
+
+    for (let accountIndex = 0; accountIndex < startFrom; accountIndex++) {
+        if (accounts.has(accountIndex)) {
+            continue;
+        }
+
+        const xpub = await getXPubFromLedger(`44'/111111'/${accountIndex}'`);
+        accounts.set(accountIndex, new KaspaBIP32(xpub.compressedPublicKey, xpub.chainCode));
+    }
+
+    let accountIndex = startFrom;
 
     while (true) {
-        const accountPath = `44'/111111'/${accountIndex}'`;
-        const xpub = await getXPubFromLedger(accountPath);
-        const bip32 = new KaspaBIP32(xpub.compressedPublicKey, xpub.chainCode);
+        let bip32 = accounts.get(accountIndex);
+
+        if (!bip32) {
+            const xpub = await getXPubFromLedger(`44'/111111'/${accountIndex}'`);
+            bip32 = new KaspaBIP32(xpub.compressedPublicKey, xpub.chainCode);
+            accounts.set(accountIndex, bip32);
+        }
 
         // Check if this account has been used by scanning first 2 receive addresses
         let hasUsage = false;
@@ -384,11 +474,10 @@ async function discoverAccounts() {
             }
         }
 
-        accounts.set(accountIndex, bip32);
         if (hasUsage) {
             usedAccounts.add(accountIndex);
         }
-        console.info(`Discovered account ${accountIndex} (hasUsage: ${hasUsage})`);
+        console.info(`Scanned account ${accountIndex} (hasUsage: ${hasUsage})`);
 
         if (!hasUsage && accountIndex > 0) {
             // Load this account but don't continue scanning further
@@ -398,7 +487,7 @@ async function discoverAccounts() {
         accountIndex++;
     }
 
-    return { accounts, usedAccounts };
+    return { accounts, usedAccounts, lastScanned: accountIndex };
 }
 
 async function discoverDemoAccounts() {
@@ -408,15 +497,45 @@ async function discoverDemoAccounts() {
     return { accounts, usedAccounts: new Set<number>() };
 }
 
+function applyDiscoveredAccounts(
+    accounts: Map<number, KaspaBIP32>,
+    usedAccounts: Set<number>,
+    setBip32Accounts: (accounts: Map<number, KaspaBIP32>) => void,
+    setUsedAccounts: (accounts: Set<number>) => void,
+    setAccount: (account: number) => void,
+) {
+    setBip32Accounts(accounts);
+    setUsedAccounts(usedAccounts);
+
+    // Restore the last visited account for this device. The storage key is
+    // derived from account 0's public key, the same device identifier the
+    // settings stores use. Batched with the updates above, so the account
+    // load effect runs once with the restored account.
+    const account0 = accounts.get(0);
+    if (account0) {
+        const storageKey = sha256(account0.rootNode.publicKey.toString('hex')).toString();
+        const restoredAccount = pickRestoredAccount(
+            (candidate) => accounts.has(candidate),
+            readLastDisplayedAccount(storageKey),
+        );
+
+        if (restoredAccount !== null) {
+            setAccount(restoredAccount);
+        } else {
+            // Nothing valid to restore for this device: drop the previewed
+            // account (remembered from a previous device or session)
+            setAccount(0);
+        }
+    }
+}
+
 async function createNewAccount(
     bip32Accounts,
     usedAccounts,
     availableAccounts,
     setBip32Accounts,
     setUsedAccounts,
-    setAvailableAccounts,
     setAccount,
-    setUserSettings,
     deviceType,
 ) {
     const highestAccount = Math.max(...availableAccounts.map((a) => Number(a.value)));
@@ -456,10 +575,6 @@ async function createNewAccount(
             newUsedAccounts.add(nextAccount);
             setUsedAccounts(newUsedAccounts);
         }
-
-        const storageKey = sha256(bip32.rootNode.publicKey.toString('hex')).toString();
-        const settings = new SettingsStore(storageKey, nextAccount);
-        setUserSettings(settings);
     } else {
         const xpub = getDemoXPub();
         const bip32 = new KaspaBIP32(xpub.compressedPublicKey, xpub.chainCode);
@@ -468,10 +583,9 @@ async function createNewAccount(
         setBip32Accounts(newAccounts);
     }
 
-    setAvailableAccounts([
-        ...availableAccounts,
-        { value: String(nextAccount), label: `Account ${nextAccount}` },
-    ]);
+    // The available-accounts list and the settings store are rebuilt by the
+    // account load effect from bip32Accounts, which now includes the new
+    // account: no manual updates needed here.
     setAccount(nextAccount);
 }
 
@@ -495,9 +609,11 @@ export default function Dashboard() {
     const [addresses, setAddresses] = useState<IAddressData[]>([]);
     const [rawAddresses, setRawAddresses] = useState<IAddressData[]>([]);
     const [selectedAddress, setSelectedAddress] = useState<ISelectedAddress | null>(null);
-    const [account, setAccount] = useState(0);
+    // Show the remembered device's last account immediately, instead of
+    // account 0 while discovery loads; discovery validates it afterwards
+    const [account, setAccount] = useState(() => readInitialAccount());
     const [availableAccounts, setAvailableAccounts] = useState<{ value: string; label: string }[]>([
-        { value: '0', label: 'Account 0' },
+        { value: String(account), label: `Account ${account}` },
     ]);
     const [activeTab, setActiveTab] = useState('addresses');
     const [isTransportInitialized, setTransportInitialized] = useState(false);
@@ -512,6 +628,109 @@ export default function Dashboard() {
     const [isDiscoveringAccounts, setIsDiscoveringAccounts] = useState(false);
 
     const { ref: containerRef, width: containerWidth, height: containerHeight } = useElementSize();
+
+    /**
+     * Loads the remembered account right away and scans for the rest of the
+     * accounts in the background:
+     *
+     * 1. If a last displayed account is remembered, fetch its xpub (and account
+     *    0's, which identifies the device) directly from the Ledger. Address
+     *    loading is API-only, so the account becomes usable without waiting
+     *    for the scan.
+     * 2. Resume the account scan after the stored frontier: accounts below
+     *    it only need their xpub, from the frontier on newly used accounts
+     *    are looked for. The scan never blocks the wallet when step 1
+     *    succeeded.
+     */
+    async function startAccountDiscovery() {
+        const rememberedKey = readRememberedDevice();
+        const lastDisplayedAccount =
+            rememberedKey !== null ? readLastDisplayedAccount(rememberedKey) : null;
+
+        let immediateAccounts: Map<number, KaspaBIP32> | undefined;
+
+        if (lastDisplayedAccount !== null) {
+            try {
+                const accounts = new Map<number, KaspaBIP32>();
+                const account0Xpub = await getXPubFromLedger(`44'/111111'/0'`);
+                accounts.set(
+                    0,
+                    new KaspaBIP32(account0Xpub.compressedPublicKey, account0Xpub.chainCode),
+                );
+
+                if (lastDisplayedAccount !== 0) {
+                    const xpub = await getXPubFromLedger(`44'/111111'/${lastDisplayedAccount}'`);
+                    accounts.set(
+                        lastDisplayedAccount,
+                        new KaspaBIP32(xpub.compressedPublicKey, xpub.chainCode),
+                    );
+                }
+
+                setBip32Accounts(accounts);
+                setAccount(lastDisplayedAccount);
+                immediateAccounts = accounts;
+            } catch (e) {
+                // Fall back to a blocking full scan below
+                console.error('Failed to load the remembered account', e);
+            }
+        }
+
+        const storedFrontier =
+            rememberedKey !== null ? readLastScannedAccount(rememberedKey) : null;
+        const scanFrom = storedFrontier ?? 0;
+        // Without an immediately loaded account the user is waiting for the
+        // scan, so show the discovering state like a first-time load does
+        const blocking = immediateAccounts === undefined;
+
+        if (blocking) {
+            setIsDiscoveringAccounts(true);
+        }
+
+        try {
+            const { accounts, usedAccounts, lastScanned } = await resumeAccountScan(
+                scanFrom,
+                immediateAccounts ?? new Map(),
+            );
+
+            if (immediateAccounts !== undefined) {
+                // Merge the scan into what was loaded immediately without
+                // touching the current account
+                setBip32Accounts(accounts);
+                setUsedAccounts(usedAccounts);
+            } else {
+                applyDiscoveredAccounts(
+                    accounts,
+                    usedAccounts,
+                    setBip32Accounts,
+                    setUsedAccounts,
+                    setAccount,
+                );
+            }
+
+            const account0 = accounts.get(0);
+            if (account0) {
+                const storageKey = sha256(account0.rootNode.publicKey.toString('hex')).toString();
+                writeLastScannedAccount(storageKey, lastScanned);
+            }
+        } catch (e) {
+            if (blocking) {
+                notifications.show({
+                    title: 'Error',
+                    color: 'red',
+                    message: describeLedgerError(
+                        e,
+                        'Please make sure your device is unlocked and the Kaspa app is open',
+                    ),
+                    autoClose: false,
+                });
+            }
+            console.error('Account scan failed', e);
+        } finally {
+            if (blocking) {
+                setIsDiscoveringAccounts(false);
+            }
+        }
+    }
 
     async function generateNewAddress() {
         setEnableGenerate(false);
@@ -541,11 +760,33 @@ export default function Dashboard() {
             try {
                 if (deviceType === 'demo') {
                     rawAddress.balance = Math.round(Math.random() * 10000);
+                    rawAddress.hasTransactions = rawAddress.balance > 0;
+                    rawAddress.isUnused = !rawAddress.hasTransactions;
                     await delay(Math.round(Math.random() * 3000)).then(() => {
                         rawAddress.loading = false;
                     });
                 } else {
-                    await loadAddressDetails(rawAddress);
+                    await loadAddressDetails(rawAddress, userSettings);
+
+                    // The balance check came back empty: confirm activity
+                    // with a single batched API call
+                    if (!rawAddress.hasTransactions && rawAddress.balance === 0) {
+                        try {
+                            const activity = await markActiveAddressesAsUsed(
+                                [rawAddress],
+                                userSettings,
+                                fetchAddressesActive,
+                            );
+                            rawAddress.hasTransactions = activity.activeAddresses.has(
+                                rawAddress.address,
+                            );
+                            // Only an explicit inactive report earns the label;
+                            // a failed or missing entry leaves it unset.
+                            rawAddress.isUnused = activity.confirmedUnused.has(rawAddress.address);
+                        } catch (e) {
+                            console.error('Failed to check address activity', e);
+                        }
+                    }
                 }
 
                 setRawAddresses([...rawAddresses, rawAddress]);
@@ -571,7 +812,7 @@ export default function Dashboard() {
             } else if (e.message) {
                 notifications.show({
                     title: 'Error',
-                    message: `Unable to generate new address: ${e.message}`,
+                    message: describeLedgerError(e, `Unable to generate new address: ${e.message}`),
                     autoClose: false,
                     color: 'red',
                 });
@@ -601,8 +842,13 @@ export default function Dashboard() {
         if (deviceType === 'demo') {
             setTransportInitialized(true);
             discoverDemoAccounts().then(({ accounts, usedAccounts }) => {
-                setBip32Accounts(accounts);
-                setUsedAccounts(usedAccounts);
+                applyDiscoveredAccounts(
+                    accounts,
+                    usedAccounts,
+                    setBip32Accounts,
+                    setUsedAccounts,
+                    setAccount,
+                );
             });
             return () => {};
         }
@@ -616,14 +862,7 @@ export default function Dashboard() {
                 .then(() => {
                     if (!unloaded) {
                         setTransportInitialized(true);
-
-                        setIsDiscoveringAccounts(true);
-                        return discoverAccounts()
-                            .then(({ accounts, usedAccounts }) => {
-                                setBip32Accounts(accounts);
-                                setUsedAccounts(usedAccounts);
-                            })
-                            .finally(() => setIsDiscoveringAccounts(false));
+                        return startAccountDiscovery();
                     }
 
                     return null;
@@ -632,8 +871,10 @@ export default function Dashboard() {
                     notifications.show({
                         title: 'Error',
                         color: 'red',
-                        message:
+                        message: describeLedgerError(
+                            e,
                             'Please make sure your device is unlocked and the Kaspa app is open',
+                        ),
                         autoClose: false,
                     });
                     console.error(e);
@@ -646,18 +887,17 @@ export default function Dashboard() {
     }, [isTransportInitialized, deviceType, bip32Accounts]);
 
     useEffect(() => {
-        const accounts = [{ value: '0', label: 'Account 0' }];
-        let maxUsedAccount = -1;
-        for (const acc of usedAccounts) {
-            if (acc > maxUsedAccount) {
-                maxUsedAccount = acc;
-            }
+        // Show every discovered account, including freshly created unused
+        // ones: they would otherwise disappear from the selector on reload
+        if (bip32Accounts.size === 0) {
+            return;
         }
-        for (let i = 1; i <= maxUsedAccount; i++) {
-            accounts.push({ value: String(i), label: `Account ${i}` });
-        }
-        setAvailableAccounts(accounts);
-    }, [usedAccounts]);
+
+        const indexes = Array.from(bip32Accounts.keys()).sort((a, b) => a - b);
+        setAvailableAccounts(
+            indexes.map((index) => ({ value: String(index), label: `Account ${index}` })),
+        );
+    }, [bip32Accounts]);
 
     useEffect(() => {
         // Derive this account's settings store synchronously inside the load
@@ -673,6 +913,11 @@ export default function Dashboard() {
         // We need to somehow differentiate between different devices
         // This gives us a unique key we can use
         const storageKey = sha256(bip32Account0.rootNode.publicKey.toString('hex')).toString();
+        // Remember the visited account so a page reload can restore it
+        writeLastDisplayedAccount(storageKey, account);
+        // Remember this device so the next reload can preview the account
+        // before discovery finishes
+        rememberDevice(storageKey);
         const settings = new SettingsStore(storageKey, account);
         setUserSettings(settings);
 
@@ -733,7 +978,11 @@ export default function Dashboard() {
         return () => {
             cancelled = true;
         };
-    }, [bip32Accounts, deviceType, account]);
+        // Depend on the account entries themselves, not the whole map: a
+        // background scan merge adds entries without changing these
+        // references, so the visible account's addresses are not reloaded
+        // underneath the user
+    }, [bip32Accounts.get(0), bip32Accounts.get(account), deviceType, account]);
 
     const breadcrumbs = [
         <Anchor key='home' href={'/'}>
@@ -776,9 +1025,7 @@ export default function Dashboard() {
                                     availableAccounts,
                                     setBip32Accounts,
                                     setUsedAccounts,
-                                    setAvailableAccounts,
                                     setAccount,
-                                    setUserSettings,
                                     deviceType,
                                 ).catch((e) => {
                                     console.error(e);
@@ -792,7 +1039,10 @@ export default function Dashboard() {
                                     } else if (e.message) {
                                         notifications.show({
                                             title: 'Error',
-                                            message: `Unable to create new account: ${e.message}`,
+                                            message: describeLedgerError(
+                                                e,
+                                                `Unable to create new account: ${e.message}`,
+                                            ),
                                             autoClose: false,
                                             color: 'red',
                                         });
@@ -830,13 +1080,7 @@ export default function Dashboard() {
                             initTransport(deviceType)
                                 .then(() => {
                                     setTransportInitialized(true);
-                                    setIsDiscoveringAccounts(true);
-                                    return discoverAccounts()
-                                        .then(({ accounts, usedAccounts }) => {
-                                            setBip32Accounts(accounts);
-                                            setUsedAccounts(usedAccounts);
-                                        })
-                                        .finally(() => setIsDiscoveringAccounts(false));
+                                    return startAccountDiscovery();
                                 })
                                 .catch((e) => {
                                     if (e.name === 'TransportOpenUserCancelled') {
@@ -845,8 +1089,10 @@ export default function Dashboard() {
                                         notifications.show({
                                             title: 'Error',
                                             color: 'red',
-                                            message:
+                                            message: describeLedgerError(
+                                                e,
                                                 'Please make sure your device is unlocked and the Kaspa app is open',
+                                            ),
                                             autoClose: false,
                                         });
                                     }

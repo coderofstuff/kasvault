@@ -9,6 +9,8 @@ export interface IAddressData {
     addressIndex: number;
     addressType: number;
     utxos: UtxoInfo[];
+    hasTransactions?: boolean;
+    isUnused?: boolean;
 }
 
 export interface ISelectedAddress {
@@ -18,4 +20,6 @@ export interface ISelectedAddress {
     balance: number;
     addressType: number;
     utxos: UtxoInfo[];
+    hasTransactions?: boolean;
+    isUnused?: boolean;
 }

@@ -1,27 +1,21 @@
-import TransportWebHID from '@ledgerhq/hw-transport-webhid';
-import BluetoothTransport from '@ledgerhq/hw-transport-web-ble';
 import axios from 'axios';
 import axiosRetry from 'axios-retry';
+
+import { getActiveTransport, initTransport } from './ledger-transport';
+
+export { initTransport, isLedgerTransportInitialized } from './ledger-transport';
 
 import { publicKeyToAddress, addressToScriptPublicKey } from './kaspa-util';
 
 import { TransactionInput, TransactionOutput, Transaction } from 'hw-app-kaspa';
 import Kaspa from 'hw-app-kaspa';
 
+import type { IAddressesActiveEntry } from './used-address';
+
 import * as kaspa from './kaspa-rpc';
 import kaspaWasmUrl from './kaspa-rpc/kaspa_bg.wasm';
 
 axiosRetry(axios, { retries: 3 });
-
-let transportState = {
-    /**
-     * @type {Transport}
-     */
-    transport: null,
-    initPromise: null,
-    type: null,
-    initialized: false,
-};
 
 const kaspaState = {
     rpc: null,
@@ -150,40 +144,27 @@ export function selectUtxos(
     return { hasEnough: total >= targetAmount + fee, utxos: selected, fee, total };
 }
 
-export async function initTransport(type = 'usb') {
-    if (transportState.type == type && transportState.transport) {
-        return transportState.transport;
-    }
-
-    if (transportState.initPromise) {
-        return await transportState.initPromise;
-    }
-
-    if (type === 'usb') {
-        transportState.initPromise = TransportWebHID.create();
-    } else if (type === 'bluetooth') {
-        transportState.initPromise = BluetoothTransport.create();
-    } else {
-        throw new Error('Unknown device type');
-    }
-
-    transportState.transport = await transportState.initPromise;
-    transportState.type = type;
-    transportState.initialized = true;
-
-    return transportState.transport;
-}
-
-export function isLedgerTransportInitialized() {
-    return transportState.initialized;
-}
-
 export async function fetchTransactionCount(address) {
     const { data: txCount } = await axios.get(
         `https://api.kaspa.org/addresses/${address}/transactions-count`,
     );
 
     return txCount.total || 0;
+}
+
+/**
+ * Checks transaction activity for a batch of addresses in a single request.
+ * "Active" means the address has had any transaction activity in the past,
+ * which is what the used-address detection needs. Keep batches small: the
+ * API rejects large ones (the caller chunks at 10).
+ *
+ * @param addresses - the addresses to check
+ * @returns one entry per address reported by the API: { address, active, lastTxBlockTime }
+ */
+export async function fetchAddressesActive(addresses: string[]): Promise<IAddressesActiveEntry[]> {
+    const { data } = await axios.post('https://api.kaspa.org/addresses/active', { addresses });
+
+    return data;
 }
 
 export type UtxoInfo = {
@@ -302,11 +283,12 @@ export async function getAppAndVersion(transport) {
 }
 
 export async function getAddress(path = "44'/111111'/0'/0/0", display = false) {
-    if (!transportState.transport) {
+    const transport = getActiveTransport();
+    if (!transport) {
         throw new Error('Ledger not connected');
     }
 
-    const kaspa = new Kaspa(transportState.transport);
+    const kaspa = new Kaspa(transport);
 
     const publicKeyBuffer = await kaspa.getPublicKey(path, display);
 
