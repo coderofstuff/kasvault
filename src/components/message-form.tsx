@@ -3,6 +3,7 @@ import { useForm } from '@mantine/form';
 import { useDisclosure } from '@mantine/hooks';
 import { useState, useEffect } from 'react';
 import { signMessage } from '../lib/ledger';
+import { describeLedgerError } from '../lib/ledger-transport';
 
 import MessageModal from './message-modal';
 import { notifications } from '@mantine/notifications';
@@ -67,7 +68,7 @@ export default function MessageForm(props) {
                 notifications.show({
                     title: 'Error',
                     color: 'red',
-                    message: 'Message signing failed',
+                    message: describeLedgerError(e) ?? 'Message signing failed',
                 });
                 console.error(e);
             }

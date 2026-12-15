@@ -9,6 +9,7 @@ import {
     fetchAddressesActive,
     isLedgerTransportInitialized,
 } from '../../lib/ledger';
+import { describeLedgerError } from '../../lib/ledger-transport';
 import { useState, useEffect } from 'react';
 import {
     Stack,
@@ -711,7 +712,9 @@ export default function Dashboard() {
                 notifications.show({
                     title: 'Error',
                     color: 'red',
-                    message: 'Please make sure your device is unlocked and the Kaspa app is open',
+                    message:
+                        describeLedgerError(e) ??
+                        'Please make sure your device is unlocked and the Kaspa app is open',
                     autoClose: false,
                 });
             }
@@ -797,7 +800,8 @@ export default function Dashboard() {
             } else if (e.message) {
                 notifications.show({
                     title: 'Error',
-                    message: `Unable to generate new address: ${e.message}`,
+                    message:
+                        describeLedgerError(e) ?? `Unable to generate new address: ${e.message}`,
                     autoClose: false,
                     color: 'red',
                 });
@@ -857,6 +861,7 @@ export default function Dashboard() {
                         title: 'Error',
                         color: 'red',
                         message:
+                            describeLedgerError(e) ??
                             'Please make sure your device is unlocked and the Kaspa app is open',
                         autoClose: false,
                     });
@@ -1070,6 +1075,7 @@ export default function Dashboard() {
                                             title: 'Error',
                                             color: 'red',
                                             message:
+                                                describeLedgerError(e) ??
                                                 'Please make sure your device is unlocked and the Kaspa app is open',
                                             autoClose: false,
                                         });

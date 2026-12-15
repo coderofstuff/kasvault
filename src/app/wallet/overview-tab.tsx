@@ -33,6 +33,7 @@ import {
     getAddress,
     trackUntilConfirmed,
 } from '../../lib/ledger';
+import { describeLedgerError } from '../../lib/ledger-transport';
 import { delay } from '../../lib/util';
 
 import styles from './overview-tab.module.css';
@@ -120,7 +121,7 @@ export default function OverviewTab(props: OverviewTabProps) {
                 console.error(e);
                 notifications.show({
                     title: 'Address not verified',
-                    message: 'Failed to verify address on the device',
+                    message: describeLedgerError(e) ?? 'Failed to verify address on the device',
                     color: 'red',
                 });
             }
