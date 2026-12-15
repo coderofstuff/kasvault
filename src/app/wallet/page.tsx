@@ -1027,7 +1027,9 @@ export default function Dashboard() {
                                     } else if (e.message) {
                                         notifications.show({
                                             title: 'Error',
-                                            message: `Unable to create new account: ${e.message}`,
+                                            message:
+                                                describeLedgerError(e) ??
+                                                `Unable to create new account: ${e.message}`,
                                             autoClose: false,
                                             color: 'red',
                                         });
