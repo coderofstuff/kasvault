@@ -1,7 +1,9 @@
-import TransportWebHID from '@ledgerhq/hw-transport-webhid';
-import BluetoothTransport from '@ledgerhq/hw-transport-web-ble';
 import axios from 'axios';
 import axiosRetry from 'axios-retry';
+
+import { getActiveTransport, initTransport } from './ledger-transport';
+
+export { initTransport, isLedgerTransportInitialized } from './ledger-transport';
 
 import { publicKeyToAddress, addressToScriptPublicKey } from './kaspa-util';
 
@@ -14,16 +16,6 @@ import * as kaspa from './kaspa-rpc';
 import kaspaWasmUrl from './kaspa-rpc/kaspa_bg.wasm';
 
 axiosRetry(axios, { retries: 3 });
-
-let transportState = {
-    /**
-     * @type {Transport}
-     */
-    transport: null,
-    initPromise: null,
-    type: null,
-    initialized: false,
-};
 
 const kaspaState = {
     rpc: null,
@@ -150,34 +142,6 @@ export function selectUtxos(
     // [has_enough, utxos, fee, total]
     const targetAmount = feeIncluded ? amount - fee : amount;
     return { hasEnough: total >= targetAmount + fee, utxos: selected, fee, total };
-}
-
-export async function initTransport(type = 'usb') {
-    if (transportState.type == type && transportState.transport) {
-        return transportState.transport;
-    }
-
-    if (transportState.initPromise) {
-        return await transportState.initPromise;
-    }
-
-    if (type === 'usb') {
-        transportState.initPromise = TransportWebHID.create();
-    } else if (type === 'bluetooth') {
-        transportState.initPromise = BluetoothTransport.create();
-    } else {
-        throw new Error('Unknown device type');
-    }
-
-    transportState.transport = await transportState.initPromise;
-    transportState.type = type;
-    transportState.initialized = true;
-
-    return transportState.transport;
-}
-
-export function isLedgerTransportInitialized() {
-    return transportState.initialized;
 }
 
 export async function fetchTransactionCount(address) {
@@ -319,11 +283,12 @@ export async function getAppAndVersion(transport) {
 }
 
 export async function getAddress(path = "44'/111111'/0'/0/0", display = false) {
-    if (!transportState.transport) {
+    const transport = getActiveTransport();
+    if (!transport) {
         throw new Error('Ledger not connected');
     }
 
-    const kaspa = new Kaspa(transportState.transport);
+    const kaspa = new Kaspa(transport);
 
     const publicKeyBuffer = await kaspa.getPublicKey(path, display);
 
