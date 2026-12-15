@@ -322,7 +322,7 @@ export default function SendForm(props: SendFormProps) {
                 console.error(e);
                 notifications.show({
                     title: 'Address not verified',
-                    message: describeLedgerError(e) ?? 'Failed to verify address on the device',
+                    message: describeLedgerError(e, 'Failed to verify address on the device'),
                     color: 'red',
                 });
             }
@@ -397,7 +397,7 @@ export default function SendForm(props: SendFormProps) {
                     notifications.show({
                         title: 'Error',
                         color: 'red',
-                        message: describeLedgerError(e) ?? e.message,
+                        message: describeLedgerError(e, e.message),
                         loading: false,
                     });
                 }

@@ -68,6 +68,22 @@ describe('describeLedgerError', () => {
         expect(ledgerTransport.describeLedgerError(undefined)).toBeUndefined();
         expect(ledgerTransport.describeLedgerError('Invalid channel')).toBeUndefined();
     });
+
+    it('returns the fallback message when nothing matches', () => {
+        expect(ledgerTransport.describeLedgerError(new Error('boom'), 'Something went wrong')).toBe(
+            'Something went wrong',
+        );
+        expect(ledgerTransport.describeLedgerError(null, 'fallback text')).toBe('fallback text');
+    });
+
+    it('prefers the mapped guidance over the fallback', () => {
+        expect(
+            ledgerTransport.describeLedgerError(
+                new ledgerErrors.TransportError('Invalid channel', 'InvalidChannel'),
+                'fallback',
+            ),
+        ).toBe(FRAMING_ERROR_MESSAGE);
+    });
 });
 
 function createFakeTransport() {
@@ -196,4 +212,4 @@ describe('initTransport lifecycle', () => {
 
 // Jest globals only (no imports): make this a module so tsc's isolatedModules
 // accepts the file.
-export { };
+export {};

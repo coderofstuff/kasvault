@@ -14,17 +14,19 @@ const FRAMING_ERROR_MESSAGE =
     'Communication with your Ledger was interrupted. Another application may be connected to the device (e.g., Ledger Live or another browser tab). Close all other apps and tabs that could access it, then reconnect your device, refresh the tab and try again.';
 
 /**
- * Returns actionable guidance for Ledger HID framing errors, or undefined for
- * anything else so callers keep their existing fallbacks.
+ * Returns actionable guidance for Ledger HID framing errors, or the caller's
+ * fallback when nothing matches.
  *
  * @param e - the caught error
+ * @param fallback - message to return when no known mapping matches (e.g. the
+ * caller's own generic error text); omitted means undefined
  */
-export function describeLedgerError(e: unknown): string | undefined {
+export function describeLedgerError(e: unknown, fallback?: string): string | undefined {
     if (e instanceof TransportError && FRAMING_ERROR_IDS.has(e.id)) {
         return FRAMING_ERROR_MESSAGE;
     }
 
-    return undefined;
+    return fallback;
 }
 
 type TransportState = {

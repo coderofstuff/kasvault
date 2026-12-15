@@ -68,7 +68,7 @@ export default function MessageForm(props) {
                 notifications.show({
                     title: 'Error',
                     color: 'red',
-                    message: describeLedgerError(e) ?? 'Message signing failed',
+                    message: describeLedgerError(e, 'Message signing failed'),
                 });
                 console.error(e);
             }

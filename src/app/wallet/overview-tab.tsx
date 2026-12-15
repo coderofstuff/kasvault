@@ -32,10 +32,12 @@ import {
     fetchAddressDetails,
     fetchBlock,
     // fetchTransaction,
+    findTransactionsInMempool,
     getAddress,
     trackUntilConfirmed,
 } from '../../lib/ledger';
 import { describeLedgerError } from '../../lib/ledger-transport';
+import { applyFreshAddressDetails } from '../../lib/address-refresh';
 import { delay } from '../../lib/util';
 
 import styles from './overview-tab.module.css';
@@ -123,7 +125,7 @@ export default function OverviewTab(props: OverviewTabProps) {
                 console.error(e);
                 notifications.show({
                     title: 'Address not verified',
-                    message: describeLedgerError(e) ?? 'Failed to verify address on the device',
+                    message: describeLedgerError(e, 'Failed to verify address on the device'),
                     color: 'red',
                 });
             }
@@ -140,54 +142,79 @@ export default function OverviewTab(props: OverviewTabProps) {
         setAcceptingTxId(result.transactionId);
         setConfirmingTxId(result.transactionId);
 
+        // The mempool response shape differs between the declared types and
+        // the runtime payload (per-address entries wrapping sending/receiving
+        // lists), so look for the tx id in every shape it can appear in.
+        const mempoolContains = (entries: any[]): boolean =>
+            entries.some(
+                (entry) =>
+                    entry?.transaction?.verboseData?.transactionId === result.transactionId ||
+                    mempoolContains(entry?.sending ?? []) ||
+                    mempoolContains(entry?.receiving ?? []),
+            );
+
         try {
-            // TODO: Fix a possible case where transaction was already added in a block before
-            // we started tracking
-            const acceptingBlock: any = await trackUntilConfirmed(result.transactionId);
+            // A transaction accepted before we started tracking will never be
+            // mentioned by a future event, so subscribing would wait forever.
+            // The mempool answers the question directly: a transaction that is
+            // not pending there was already accepted (or dropped).
+            const mempool: any = await findTransactionsInMempool([selectedAddress.address]);
+            const stillPending = mempoolContains(mempool?.entries ?? []);
 
-            setAcceptingTxId(null);
-            props.setPendingTxId(null);
+            if (stillPending) {
+                const acceptingBlock: any = await trackUntilConfirmed(result.transactionId);
 
-            const block = await fetchBlock(acceptingBlock.acceptingBlockHash, false);
+                setAcceptingTxId(null);
+                props.setPendingTxId(null);
 
-            for (let i = 0; i < 20; i++) {
-                const conf = await confirmationsSinceDaaScore(block.block.header.daaScore);
-                setConfirmationCount(conf);
+                const block = await fetchBlock(acceptingBlock.acceptingBlockHash, false);
 
-                if (conf >= 10) {
-                    break;
+                for (let i = 0; i < 20; i++) {
+                    const conf = await confirmationsSinceDaaScore(block.block.header.daaScore);
+                    setConfirmationCount(conf);
+
+                    if (conf >= 10) {
+                        break;
+                    }
+
+                    await delay(1000);
                 }
-
-                await delay(1000);
+            } else {
+                setAcceptingTxId(null);
+                props.setPendingTxId(null);
             }
-            // Track confirmations:
+        } catch (e) {
+            // A failed tracking must not skip the balance refresh: the address
+            // may already reflect the transaction
+            console.error('Failed to track transaction acceptance', e);
+        } finally {
+            setAcceptingTxId(null);
             setConfirmingTxId(null);
             setConfirmationCount(0);
+            props.setPendingTxId(null);
+        }
 
-            // After waiting for a bit, now we update the address details
+        // The balance refresh runs no matter how the tracking went
+        try {
             const addressDetails = await fetchAddressDetails(
                 selectedAddress.address,
                 selectedAddress.derivationPath,
             );
 
-            selectedAddress.balance = sompiToKas(Number(addressDetails.balance));
-            selectedAddress.utxos = addressDetails.utxos;
+            const refreshed = applyFreshAddressDetails(selectedAddress, props.addresses, {
+                balance: sompiToKas(Number(addressDetails.balance)),
+                utxos: addressDetails.utxos,
+            });
 
             if (props.setAddresses) {
-                props.addresses.forEach((address) => {
-                    if (address.key === selectedAddress.key) {
-                        address.balance = selectedAddress.balance;
-                        address.utxos = selectedAddress.utxos;
-                    }
-                });
-                props.setAddresses(props.addresses);
+                props.setAddresses(refreshed.addresses);
             }
 
             if (props.setSelectedAddress) {
-                props.setSelectedAddress(selectedAddress);
+                props.setSelectedAddress(refreshed.selectedAddress);
             }
-        } finally {
-            setConfirmingTxId(null);
+        } catch (e) {
+            console.error('Failed to refresh address details after send', e);
         }
     };
 

@@ -64,9 +64,10 @@ async function getAppData(navigate, deviceType = 'usb') {
             if (e.message) {
                 notifications.show({
                     title: 'Action Required',
-                    message:
-                        describeLedgerError(e) ??
+                    message: describeLedgerError(
+                        e,
                         `Could not interact with the Ledger device: ${e.message}`,
+                    ),
                 });
             } else {
                 notifications.show({
