@@ -340,24 +340,28 @@ async function loadOrScanAddressBatch(
         );
 
         try {
-            const activeAddresses = await markActiveAddressesAsUsed(
+            const activity = await markActiveAddressesAsUsed(
                 candidates,
                 userSettings,
                 fetchAddressesActive,
             );
 
             for (const rawAddress of rawAddresses) {
-                if (activeAddresses.has(rawAddress.address)) {
+                if (activity.activeAddresses.has(rawAddress.address)) {
                     rawAddress.hasTransactions = true;
+                } else if (activity.confirmedUnused.has(rawAddress.address)) {
+                    // The API explicitly reported this address inactive — the
+                    // only basis for showing the "Unused" label.
+                    rawAddress.isUnused = true;
                 }
             }
 
-            if (activeAddresses.size > 0) {
+            if (activity.activeAddresses.size > 0 || activity.confirmedUnused.size > 0) {
                 callback(rawAddresses.filter(addressFilter(lastReceiveIndex, lastChangeIndex)));
             }
         } catch (e) {
             // A failed activity check must not break address loading: the
-            // addresses simply won't show the Used marker this time
+            // addresses simply won't show the Used/Unused markers this time
             console.error('Failed to check address activity', e);
         }
     } finally {
@@ -379,6 +383,7 @@ async function demoLoadAddress(bip32, setAddresses, setRawAddresses, lastReceive
             utxos: [],
             loading: true,
             hasTransactions: balance > 0,
+            isUnused: balance <= 0,
         };
 
         currAddress.utxos.push({
@@ -755,6 +760,7 @@ export default function Dashboard() {
                 if (deviceType === 'demo') {
                     rawAddress.balance = Math.round(Math.random() * 10000);
                     rawAddress.hasTransactions = rawAddress.balance > 0;
+                    rawAddress.isUnused = !rawAddress.hasTransactions;
                     await delay(Math.round(Math.random() * 3000)).then(() => {
                         rawAddress.loading = false;
                     });
@@ -765,12 +771,17 @@ export default function Dashboard() {
                     // with a single batched API call
                     if (!rawAddress.hasTransactions && rawAddress.balance === 0) {
                         try {
-                            const activeAddresses = await markActiveAddressesAsUsed(
+                            const activity = await markActiveAddressesAsUsed(
                                 [rawAddress],
                                 userSettings,
                                 fetchAddressesActive,
                             );
-                            rawAddress.hasTransactions = activeAddresses.has(rawAddress.address);
+                            rawAddress.hasTransactions = activity.activeAddresses.has(
+                                rawAddress.address,
+                            );
+                            // Only an explicit inactive report earns the label;
+                            // a failed or missing entry leaves it unset.
+                            rawAddress.isUnused = activity.confirmedUnused.has(rawAddress.address);
                         } catch (e) {
                             console.error('Failed to check address activity', e);
                         }

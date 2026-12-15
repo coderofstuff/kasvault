@@ -67,9 +67,9 @@ describe('markActiveAddressesAsUsed', () => {
         const store = createFakeStore();
         const { calls, fetchActive } = createFakeFetcher({});
 
-        const marked = await markActiveAddressesAsUsed([], store, fetchActive);
+        const result = await markActiveAddressesAsUsed([], store, fetchActive);
 
-        expect(marked).toEqual(new Set());
+        expect(result).toEqual({ activeAddresses: new Set(), confirmedUnused: new Set() });
         expect(calls).toEqual([]);
         expect(store.marks).toEqual([]);
     });
@@ -92,7 +92,7 @@ describe('markActiveAddressesAsUsed', () => {
         expect(calls.flat()).toEqual(candidates.map((candidate) => candidate.address));
     });
 
-    it('marks the addresses reported active and returns them', async () => {
+    it('marks the addresses reported active and confirms the ones reported inactive', async () => {
         const store = createFakeStore();
         const { fetchActive } = createFakeFetcher({
             'kaspa:receive1': true,
@@ -105,16 +105,17 @@ describe('markActiveAddressesAsUsed', () => {
             { address: 'kaspa:change3', addressType: 1, addressIndex: 3 },
         ];
 
-        const marked = await markActiveAddressesAsUsed(candidates, store, fetchActive);
+        const result = await markActiveAddressesAsUsed(candidates, store, fetchActive);
 
-        expect(marked).toEqual(new Set(['kaspa:receive1', 'kaspa:change3']));
+        expect(result.activeAddresses).toEqual(new Set(['kaspa:receive1', 'kaspa:change3']));
+        expect(result.confirmedUnused).toEqual(new Set(['kaspa:receive2']));
         expect(store.marks).toEqual([
             { addressType: 0, addressIndex: 1, address: 'kaspa:receive1' },
             { addressType: 1, addressIndex: 3, address: 'kaspa:change3' },
         ]);
     });
 
-    it('does not mark addresses missing from the API response', async () => {
+    it('does not mark or confirm addresses missing from the API response', async () => {
         const store = createFakeStore();
         const calls: string[][] = [];
         // Mirrors the real endpoint's entry shape, but drops one address entirely
@@ -129,11 +130,29 @@ describe('markActiveAddressesAsUsed', () => {
             { address: 'kaspa:receive2', addressType: 0, addressIndex: 2 },
         ];
 
-        const marked = await markActiveAddressesAsUsed(candidates, store, fetchActive);
+        const result = await markActiveAddressesAsUsed(candidates, store, fetchActive);
 
-        expect(marked).toEqual(new Set(['kaspa:receive1']));
+        expect(result.activeAddresses).toEqual(new Set(['kaspa:receive1']));
+        expect(result.confirmedUnused).toEqual(new Set());
         expect(store.marks).toEqual([
             { addressType: 0, addressIndex: 1, address: 'kaspa:receive1' },
         ]);
+    });
+
+    it('rejects and leaves nothing marked when the activity check fails', async () => {
+        const store = createFakeStore();
+        const fetchActive = async () => {
+            throw new Error('network down');
+        };
+        const candidates = [
+            { address: 'kaspa:receive1', addressType: 0, addressIndex: 1 },
+            { address: 'kaspa:receive2', addressType: 0, addressIndex: 2 },
+        ];
+
+        await expect(markActiveAddressesAsUsed(candidates, store, fetchActive)).rejects.toThrow(
+            'network down',
+        );
+
+        expect(store.marks).toEqual([]);
     });
 });

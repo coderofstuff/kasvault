@@ -66,6 +66,13 @@ export default function AddressesTab(props: IAddressesTabProps) {
                                         </Badge>
                                     </Tooltip>
                                 )}
+                                {row.isUnused && (
+                                    <Tooltip label='This address has not been used to receive or send KAS'>
+                                        <Badge variant='outline' color='green'>
+                                            Unused
+                                        </Badge>
+                                    </Tooltip>
+                                )}
                                 {row.addressType === 1 && (
                                     <Badge
                                         variant='outline'
@@ -122,6 +129,13 @@ export default function AddressesTab(props: IAddressesTabProps) {
                                                 leftSection={<IconInfoCircle size={12} />}
                                             >
                                                 Used
+                                            </Badge>
+                                        </Tooltip>
+                                    )}
+                                    {props.selectedAddress.isUnused && (
+                                        <Tooltip label='This address has not been used to receive or send KAS'>
+                                            <Badge variant='outline' color='green'>
+                                                Unused
                                             </Badge>
                                         </Tooltip>
                                     )}

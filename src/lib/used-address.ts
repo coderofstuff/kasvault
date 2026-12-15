@@ -66,28 +66,48 @@ export function resolveUsedFromStoreAndBalance(
 }
 
 /**
+ * The outcome of one activity-check sweep:
+ *
+ * - activeAddresses: the API reported these as active; they were marked used
+ *   in the store as a side effect (permanent fact)
+ * - confirmedUnused: the API explicitly reported active === false for these;
+ *   callers may show the "Unused" label, but must not persist it — an address
+ *   confirmed unused today could receive funds tomorrow.
+ *
+ * An address lands in neither set when the response did not carry an explicit
+ * entry for it. A failed request rejects the whole call, so a partial failure
+ * can never produce a false "Unused".
+ */
+export interface IAddressActivityResult {
+    activeAddresses: Set<string>;
+    confirmedUnused: Set<string>;
+}
+
+/**
  * Checks transaction activity for candidate addresses with the batched
  * activity API (at most ACTIVE_BATCH_SIZE addresses per request) and marks
  * every address reported active as used in the store.
  *
- * Addresses missing from the response are treated as not active, so a partial
- * or malformed response never marks an address used by mistake.
+ * Only addresses whose response entry is explicitly active get marked used,
+ * and only those explicitly inactive land in confirmedUnused — a missing or
+ * malformed entry confirms nothing.
  *
  * @param candidates - addresses whose balance check came back empty and that
  * are not already marked used
  * @param store - the account's settings store
  * @param fetchActive - the transaction-activity API call
- * @returns the set of addresses confirmed active
+ * @returns the active and explicitly-inactive addresses
  */
 export async function markActiveAddressesAsUsed(
     candidates: IAddressCandidate[],
     store: IUsedAddressStore,
     fetchActive: (addresses: string[]) => Promise<IAddressesActiveEntry[]>,
-): Promise<Set<string>> {
-    const marked = new Set<string>();
+): Promise<IAddressActivityResult> {
+    const activeAddresses = new Set<string>();
+    const confirmedUnused = new Set<string>();
 
     if (candidates.length === 0) {
-        return marked;
+        return { activeAddresses, confirmedUnused };
     }
 
     const activeByAddress = new Map<string, boolean>();
@@ -102,11 +122,14 @@ export async function markActiveAddressesAsUsed(
     }
 
     for (const candidate of candidates) {
-        if (activeByAddress.get(candidate.address)) {
+        const reported = activeByAddress.get(candidate.address);
+        if (reported === true) {
             store.markAddressUsed(candidate.addressType, candidate.addressIndex, candidate.address);
-            marked.add(candidate.address);
+            activeAddresses.add(candidate.address);
+        } else if (reported === false) {
+            confirmedUnused.add(candidate.address);
         }
     }
 
-    return marked;
+    return { activeAddresses, confirmedUnused };
 }

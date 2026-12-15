@@ -9,6 +9,7 @@ import {
     SegmentedControl,
     Tooltip,
     Notification,
+    Badge,
 } from '@mantine/core';
 import { useViewportSize } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
@@ -22,6 +23,7 @@ import {
     IconShieldCheckFilled,
     IconShield,
     IconReplace,
+    IconInfoCircle,
 } from '@tabler/icons-react';
 import AddressText from '../../components/address-text';
 import {
@@ -249,7 +251,27 @@ export default function OverviewTab(props: OverviewTabProps) {
                 </Notification>
             </Group>
         ) : (
-            <Text fz='lg'>{selectedAddress.balance} KAS</Text>
+            <Stack align='center' gap={4}>
+                <Text fz='lg'>{selectedAddress.balance} KAS</Text>
+                {selectedAddress.hasTransactions && (
+                    <Tooltip label='This address has been used to receive or send KAS'>
+                        <Badge
+                            variant='outline'
+                            color='orange'
+                            leftSection={<IconInfoCircle size={12} />}
+                        >
+                            Used
+                        </Badge>
+                    </Tooltip>
+                )}
+                {selectedAddress.isUnused && (
+                    <Tooltip label='This address has not been used to receive or send KAS'>
+                        <Badge variant='outline' color='green'>
+                            Unused
+                        </Badge>
+                    </Tooltip>
+                )}
+            </Stack>
         );
 
     return (
